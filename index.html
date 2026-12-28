@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tuyết rơi</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f5f4ef; --ink:#33312c; --snow:#9db4c8; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#262624; --ink:#ecebe4; --snow:#ffffff; } }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { touch-action:none; user-select:none; -webkit-user-select:none; height:100%; overflow:hidden; background:var(--bg); color:var(--ink); }
+  body { display:grid; place-items:center; font-family:"Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; text-align:center; }
+  canvas { position:fixed; inset:0; width:100%; height:100%; pointer-events:none; }
+  main { --eave:min(34px, 5vw); width:clamp(260px, 70vw, 82vw); }
+  /* mái ngói: mép trên phẳng đúng bằng bề ngang nhà, hai đầu vát xuống */
+  .roof { height:40px; margin:0 calc(-1 * var(--eave));
+    background:repeating-linear-gradient(#a8432f 0 13px, #8a3425 13px 16px);
+    clip-path:polygon(var(--eave) 0, calc(100% - var(--eave)) 0, 100% 100%, 0 100%); }
+  .body { background:#e8d3b0; color:#33261a; border:solid #6b4a32; border-width:0 6px 6px; }
+  .body { padding:16px 24px; }
+  p { margin-bottom:10px; }
+  h1 { font-size:clamp(1.25rem, 6vmin, 2.4rem); line-height:1.3; text-wrap:balance; overflow-wrap:break-word; font-weight:400; margin-bottom:8px; }
+  button { font:inherit; color:inherit; background:none; border:1px solid currentColor; border-radius:999px; padding:6px 18px; cursor:pointer; }
+  * { cursor:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2222%22%20height%3D%2222%22%20viewBox%3D%220%200%2032%2032%22%3E%3Cg%20stroke%3D%22%23444444%22%20stroke-width%3D%221.5%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20fill%3D%22%23ffffff%22%20d%3D%22M9%2023V11a7%207%200%200%201%2014%200v4l2-2c3-2%205%201%203%203l-6%207z%22/%3E%3Cpath%20fill%3D%22%23cfd8e3%22%20d%3D%22M8%2023h15v7H8z%22/%3E%3C/g%3E%3C/svg%3E") 11 8, pointer; }
+  @media (max-width:480px), (max-height:500px) {
+    .body { padding:10px 12px; }
+    h1 { margin-bottom:12px; }
+    p { font-size:.875rem; margin-bottom:12px; }
+  }
+  .room { display:flex; flex-wrap:wrap; gap:6px; justify-content:center; margin-top:10px; }
+  input { font:inherit; color:inherit; background:#fff8; border:1px solid currentColor; border-radius:999px; padding:6px 12px; width:8.5em; text-align:center; user-select:text; -webkit-user-select:text; }
+  #status { font-size:.875rem; margin-top:8px; }
+</style>
+</head>
+<body>
+<main id="win">
+  <div class="roof"></div>
+  <div class="body">
+  <h1>Chúc bạn một mùa đông ấm áp</h1>
+  <p>Rê găng tay lên lớp tuyết để vo cầu, bấm giữ cầu rồi vẩy tay để ném.</p>
+    <div class="room">
+      <button id="create">Tạo phòng</button>
+      <input id="code" maxlength="8" placeholder="Mã phòng" autocomplete="off">
+      <button id="join">Vào</button>
+    </div>
+    <div id="status">Đang chơi một mình</div>
+  </div>
+</main>
+<canvas id="c"></canvas>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let w, h, flakes = [], pile = [], wind = 0, targetWind = 0, last = 0;
+const win = document.getElementById('win');
+let box, cap = [], balls = [];
+let pressing = false, making = null, held = null, trail = [], bits = [];
+const CEIL = 15; // chạm độ cao này của bầu trời thì cầu vỡ
+const mouse = { x: -999, y: -999, dx: 0 };
+const rand = (a, b) => a + Math.random() * (b - a);
+
+function newFlake(anywhere) {
+  const r = rand(1, 3.8);
+  return { x: rand(0, w), y: anywhere ? rand(0, h) : -5, r,
+           speed: r * 14 + rand(5, 20), phase: rand(0, 6.28) };
+}
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  w = innerWidth; h = innerHeight;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const count = Math.min(220, Math.floor(w * h / 6000)); // số bông tuyết
+  flakes = Array.from({ length: count }, () => newFlake(true));
+  pile = new Array(Math.ceil(w / 4) + 1).fill(0);
+  box = win.getBoundingClientRect();
+  cap = new Array(Math.floor(box.width / 4) + 1).fill(0);
+  balls = []; making = null; held = null; bits = [];
+}
+
+// tuyết đọng dần ở đáy màn hình
+function settle(x, r) {
+  const i = Math.round(x / 4);
+  for (let d = -4; d <= 4; d++) {
+    const k = i + d;
+    if (k >= 0 && k < pile.length && pile[k] < 40) pile[k] += r * 0.06 * (1 - Math.abs(d) / 5);
+  }
+}
+
+// vẽ lớp tuyết trên nóc cửa sổ và các quả cầu
+function snowWork(dt) {
+  const col = Math.round((mouse.x - box.left) / 4);
+  const onSnow = col >= 0 && col < cap.length && mouse.y > box.top - 42 && mouse.y < box.top + 12;
+  // găng rời lớp tuyết thì quả đang vo coi như xong
+  if (!onSnow) making = null;
+  if (onSnow && !held) {
+    for (let k = Math.max(0, col - 4); k <= Math.min(cap.length - 1, col + 4); k++) {
+      const take = Math.min(cap[k], 60 * dt);
+      if (!take) continue;
+      cap[k] -= take;
+      // mỗi lần bấm giữ chỉ vo đúng một quả
+      if (!making) balls.push(making = { x: Math.max(box.left + 16, Math.min(box.right - 16, mouse.x)), r: 3, vx: 0, vy: 0, angle: 0, fallen: false, inside: true });
+      making.r = Math.max(making.r, Math.min(34, Math.sqrt(making.r * making.r + take * 3))); // không làm nhỏ quả đã gộp
+    }
+  }
+  ctx.globalAlpha = 1;
+  ctx.beginPath();
+  ctx.moveTo(box.left, box.top);
+  cap.forEach((c, i) => ctx.lineTo(box.left + i * 4, box.top - c));
+  ctx.lineTo(box.left + (cap.length - 1) * 4, box.top);
+  ctx.fill();
+
+  // rơi xuống đáy thì mất
+  balls = balls.filter(b => !b.broken && (b.y === undefined || b.y - b.r < h));
+  collide();
+  balls.forEach(b => {
+    if (b === held) { // đang cầm trên tay: đi theo găng
+      b.x = mouse.x + b.ox; b.y = mouse.y + b.oy; // giữ nguyên chỗ đã nắm
+      drawBall(b);
+      return;
+    }
+    if (b.x < box.left || b.x > box.right) b.fallen = true; // qua mép là rơi
+    if (b.broken) return;
+    if (b.fallen && b.y - b.r <= CEIL) { shatter(b); return; }
+    const oldBottom = b.y + b.r;
+    if (!b.fallen) {
+      b.y = box.top - b.r;
+    } else {
+      b.vy += 1400 * dt;
+      b.y += b.vy * dt;
+      // rơi từ trên xuống trúng nóc cửa sổ thì nằm lại
+      if (b.vy > 0 && oldBottom <= box.top && b.y + b.r >= box.top && b.x >= box.left && b.x <= box.right) {
+        b.fallen = false; b.vy = 0; b.vx *= 0.4; b.y = box.top - b.r;
+      }
+    }
+    const dx = b.x - mouse.x;
+    // đẩy: chỉ khi găng tay đang di chuyển về phía quả cầu
+    // chỉ đẩy khi găng đi từ ngoài vào quả cầu (kể cả quả vừa vo)
+    const inside = Math.hypot(dx, b.y - mouse.y) < b.r + 14;
+    if (inside && !b.inside && !held && !b.fallen && mouse.dx * dx > 0) {
+      b.vx = Math.sign(dx) * Math.max(60, Math.min(300, Math.abs(mouse.dx) * 15));
+      if (b === making) making = null;
+    }
+    b.inside = inside;
+    b.x += b.vx * dt;
+    b.angle += b.vx * dt / b.r;
+    if (!b.fallen) b.vx *= Math.pow(0.3, dt); // ma sát
+    // dội lại ở hai mép màn hình
+    if (b.x < b.r || b.x > w - b.r) { b.x = Math.max(b.r, Math.min(w - b.r, b.x)); b.vx *= -0.6; }
+    // lăn qua tuyết thì cuốn thêm, cầu to dần
+    const k = Math.round((b.x - box.left) / 4);
+    if (!b.fallen && Math.abs(b.vx) > 10 && cap[k] > 0) {
+      const take = Math.min(cap[k], 40 * dt);
+      cap[k] -= take;
+      b.r = Math.max(b.r, Math.min(34, Math.sqrt(b.r * b.r + take * 3))); // không làm nhỏ quả đã gộp
+    }
+    drawBall(b);
+  });
+  mouse.dx = 0;
+  // bông tuyết văng ra khi cầu vỡ
+  bits = bits.filter(p => {
+    p.vy += 160 * dt; p.x += p.vx * dt; p.y += p.vy * dt;
+    p.vx *= Math.pow(0.4, dt); p.angle += p.spin * dt; p.life -= dt;
+    if (p.life <= 0) return false;
+    drawFlower(p);
+    return true;
+  });
+  ctx.globalAlpha = 1;
+}
+
+// các quả cầu chạm nhau thì gộp làm một
+function collide() {
+  for (let i = 0; i < balls.length; i++) {
+    for (let j = i + 1; j < balls.length; j++) {
+      let a = balls[i], b = balls[j];
+      if (a.broken || b.broken || a.y === undefined || b.y === undefined) continue;
+      if (Math.hypot(b.x - a.x, b.y - a.y) > a.r + b.r) continue;
+      // giữ quả đang cầm, nếu không thì giữ quả to hơn
+      if (b === held || (a !== held && b.r > a.r)) [a, b] = [b, a];
+      const ma = a.r * a.r, mb = b.r * b.r, m = ma + mb;
+      if (a !== held) {
+        a.x = (a.x * ma + b.x * mb) / m;
+        a.y = (a.y * ma + b.y * mb) / m;
+        a.vx = (a.vx * ma + b.vx * mb) / m;
+        a.vy = (a.vy * ma + b.vy * mb) / m;
+        a.fallen = a.fallen && b.fallen;
+      }
+      a.r = Math.min(70, Math.sqrt(m)); // cộng diện tích hai quả
+      if (making === b) making = a;
+      b.broken = true;
+    }
+  }
+}
+
+function shatter(b) {
+  b.broken = true;
+  for (let i = 0; i < b.r * 1.2; i++)
+    bits.push({ x: b.x + rand(-b.r, b.r), y: CEIL + rand(0, b.r), r: rand(4, 10),
+                vx: rand(-240, 240), vy: rand(-80, 160), angle: rand(0, 6.28),
+                spin: rand(-3, 3), life: rand(1.2, 2.5) });
+}
+
+// hoa tuyết 6 cánh
+function drawFlower(p) {
+  ctx.save();
+  ctx.translate(p.x, p.y);
+  ctx.rotate(p.angle);
+  ctx.globalAlpha = Math.min(1, p.life);
+  ctx.beginPath();
+  for (let i = 0; i < 6; i++) {
+    ctx.rotate(Math.PI / 3);
+    ctx.moveTo(0, 0); ctx.lineTo(p.r, 0);
+    ctx.moveTo(p.r * 0.55, 0); ctx.lineTo(p.r * 0.85, p.r * 0.3); // nhánh nhỏ
+    ctx.moveTo(p.r * 0.55, 0); ctx.lineTo(p.r * 0.85, -p.r * 0.3);
+  }
+  // viền xanh đậm + lõi trắng để rõ trên cả trời lẫn nền
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = '#4a7ba6'; ctx.lineWidth = 3; ctx.stroke();
+  ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.restore();
+}
+
+function drawSky() {
+  const sky = ctx.createLinearGradient(0, 0, 0, 150);
+  sky.addColorStop(0, '#4f9fe0');
+  sky.addColorStop(0.45, '#8cc4eecc');
+  sky.addColorStop(1, '#8cc4ee00');
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, w, 150);
+}
+
+function drawBall(b) {
+  ctx.globalAlpha = 1;
+  ctx.beginPath();
+  ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#8899aa88';
+  ctx.stroke();
+  // vài đốm xám để thấy cầu đang xoay
+  const color = ctx.fillStyle;
+  ctx.fillStyle = '#8899aa88';
+  [0, 2.2, 4].forEach((a, i) => {
+    ctx.beginPath();
+    ctx.arc(b.x + Math.cos(b.angle + a) * b.r * (0.4 + i * 0.15),
+            b.y + Math.sin(b.angle + a) * b.r * (0.4 + i * 0.15), b.r * 0.1, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  ctx.fillStyle = color;
+}
+
+// cây thông: [vị trí theo chiều ngang, độ cao]
+const trees = [[0.04, 150], [0.11, 100], [0.2, 70], [0.79, 80], [0.88, 160], [0.95, 110]];
+function drawTrees() {
+  const scale = Math.min(1, w / 800); // màn hình nhỏ thì cây nhỏ lại
+  const color = ctx.fillStyle;
+  ctx.globalAlpha = 1;
+  trees.forEach(([pos, size]) => {
+    const x = pos * w, t = size * Math.max(0.55, scale), base = h - t * 0.12;
+    ctx.fillStyle = '#6b4a32';
+    ctx.fillRect(x - t * 0.05, base, t * 0.1, t * 0.12);
+    for (let i = 0; i < 3; i++) { // 3 tầng lá
+      const bottom = base - t * 0.24 * i, half = t * (0.34 - 0.07 * i), top = bottom - t * 0.42;
+      triangle(x, top, half, bottom, '#2f6b4f');
+      triangle(x, top, half * 0.4, top + (bottom - top) * 0.4, '#ffffff'); // tuyết trên tán
+    }
+  });
+  ctx.fillStyle = color;
+}
+function triangle(x, top, half, bottom, color) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(x, top);
+  ctx.lineTo(x + half, bottom);
+  ctx.lineTo(x - half, bottom);
+  ctx.fill();
+}
+
+function frame(time) {
+  const dt = Math.min((time - last) / 1000, 0.05);
+  last = time;
+  ctx.clearRect(0, 0, w, h);
+  drawSky();
+  drawTrees();
+  {
+    wind += (targetWind - wind) * dt;
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--snow');
+
+    for (let i = 0; i < flakes.length; i++) {
+      const f = flakes[i];
+      f.y += f.speed * dt;
+      f.x += (Math.sin(time / 1000 + f.phase) * 12 + wind * f.r) * dt;
+      f.x = (f.x + w) % w;
+      const k = Math.round((f.x - box.left) / 4);
+      if (k >= 0 && k < cap.length && f.y >= box.top - cap[k] && f.y - f.speed * dt <= box.top) {
+        for (let d = -3; d <= 3; d++) {
+          const j = k + d;
+          if (j >= 0 && j < cap.length && cap[j] < 26) cap[j] += f.r * 0.45 * (1 - Math.abs(d) / 4);
+        }
+        flakes[i] = newFlake(false);
+        continue;
+      }
+      if (f.y > h - (pile[Math.round(f.x / 4)] || 0)) {
+        settle(f.x, f.r);
+        flakes[i] = newFlake(false);
+        continue;
+      }
+      ctx.globalAlpha = 0.4 + f.r / 7;
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.globalAlpha = 0.85;
+    ctx.beginPath();
+    ctx.moveTo(0, h);
+    pile.forEach((p, i) => ctx.lineTo(i * 4, h - p));
+    ctx.lineTo(w, h);
+    ctx.fill();
+    snowWork(dt);
+  }
+  requestAnimationFrame(frame);
+}
+
+function track(e) {
+  mouse.dx = e.clientX - (mouse.x === -999 ? e.clientX : mouse.x);
+  mouse.x = e.clientX; mouse.y = e.clientY;
+  targetWind = (e.clientX / w - 0.5) * 30; // gió theo chuột
+}
+addEventListener('pointermove', e => {
+  track(e);
+  // nhớ đường đi 100ms gần nhất để tính lực ném
+  trail.push({ x: e.clientX, y: e.clientY, t: e.timeStamp });
+  while (trail.length && e.timeStamp - trail[0].t > 100) trail.shift();
+});
+function release(e) {
+  if (!held) return;
+  // bấm mà không kéo đi đâu: cầu ở yên như cũ
+  if (Math.hypot(e.clientX - held.start.x, e.clientY - held.start.y) < 6) { held = null; return; }
+  held.x = e.clientX + held.ox; held.y = e.clientY + held.oy;
+  const first = trail.find(p => e.timeStamp - p.t <= 100);
+  const time = first ? Math.max(e.timeStamp - first.t, 16) / 1000 : 1;
+  let vx = first ? (e.clientX - first.x) / time : 0;
+  let vy = first ? (e.clientY - first.y) / time : 0;
+  // đưa tay nhẹ thì chỉ đặt cầu xuống, phải vẩy mạnh mới ném
+  const power = Math.hypot(vx, vy) < 500 ? 0 : 0.6;
+  const clamp = v => Math.max(-1400, Math.min(1400, v * power));
+  held.vx = clamp(vx);
+  held.vy = clamp(vy);
+  held.fallen = true;
+  // đặt nhẹ cầu chạm nóc cửa sổ thì nó nằm lại trên đó
+  const bottom = held.y + held.r;
+  if (!held.vx && !held.vy && held.x >= box.left && held.x <= box.right && bottom > box.top - 12 && held.y < box.top) {
+    held.fallen = false; held.y = box.top - held.r;
+  }
+  held = null;
+}
+addEventListener('pointerup', release);
+// trình duyệt huỷ thao tác thì chỉ buông cầu, không ném
+addEventListener('pointercancel', () => {
+  if (!held) return;
+  held.fallen = true; held.vx = held.vy = 0; held = null;
+});
+addEventListener('dragstart', e => e.preventDefault());
+addEventListener('pointerdown', e => {
+  track(e);
+  if (e.target.closest('button, input')) return; // để bấm và gõ bình thường
+  e.preventDefault(); // không cho bôi đen / kéo chữ
+  pressing = true;
+  mouse.dx = 0;
+  // bấm trúng quả cầu thì nhấc lên
+  held = balls.find(b => Math.hypot(b.x - mouse.x, b.y - mouse.y) < b.r + 10) || null;
+  if (held) {
+    making = null;
+    held.ox = held.x - mouse.x; held.oy = held.y - mouse.y;
+    held.start = { x: e.clientX, y: e.clientY };
+  }
+  if (held) { trail = [{ x: e.clientX, y: e.clientY, t: e.timeStamp }]; }
+});
+['pointerup', 'pointercancel'].forEach(t => addEventListener(t, e => {
+  pressing = false;
+  if (e.pointerType !== 'mouse') { mouse.x = mouse.y = -999; making = null; }
+}));
+addEventListener('blur', () => { pressing = false; making = null; });
+addEventListener('resize', resize);
+resize();
+requestAnimationFrame(frame);
+</script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.js"></script>
+<script>
+// ===== CHƠI CHUNG: điền 2 dòng này =====
+const SUPABASE_URL = '';   // ví dụ https://xxxx.supabase.co
+const SUPABASE_KEY = '';   // anon / publishable key (KHÔNG dùng secret key)
+
+const clean = v => (v || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+const room = clean(new URLSearchParams(location.search).get('room'));
+const statusEl = document.getElementById('status');
+const codeInput = document.getElementById('code');
+const ready_ = SUPABASE_URL && SUPABASE_KEY && window.supabase;
+
+// vào phòng = tải lại trang với ?room=MÃ, nên gửi link cho bạn bè cũng được
+function enter(code) {
+  if (clean(code)) location.search = '?room=' + clean(code);
+  else statusEl.textContent = 'Bạn chưa nhập mã phòng';
+}
+document.getElementById('create').onclick = () =>
+  enter(Array.from({ length: 5 }, () => 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'[Math.floor(Math.random() * 31)]).join(''));
+document.getElementById('join').onclick = () => enter(codeInput.value);
+codeInput.onkeydown = e => { if (e.key === 'Enter') enter(codeInput.value); };
+codeInput.value = room;
+if (room) statusEl.textContent = ready_ ? 'Đang kết nối phòng ' + room + '…' : 'Chưa cấu hình Supabase nên chưa chơi chung được';
+
+if (room && ready_) {
+  const me = Math.random().toString(36).slice(2, 8);
+  const channel = supabase.createClient(SUPABASE_URL, SUPABASE_KEY).channel('tuyet-' + room);
+  const peers = {};
+  const glove = getComputedStyle(document.body).cursor.match(/url\("(.*)"\)/)[1];
+  let ready = false, sent = '', sentAt = 0;
+
+  channel.on('broadcast', { event: 'glove' }, ({ payload: m }) => {
+    let p = peers[m.id];
+    if (!p) {
+      p = peers[m.id] = { el: document.createElement('img') };
+      p.el.src = glove;
+      p.el.style.cssText = 'position:fixed;left:0;top:0;pointer-events:none;opacity:.75;transition:transform .2s linear;z-index:5';
+      document.body.append(p.el);
+    }
+    p.seen = Date.now();
+    // toạ độ tính theo ngôi nhà nên màn hình khác cỡ vẫn khớp
+    p.el.style.transform = `translate(${box.left + m.x * box.width - 11}px, ${box.top + m.y * box.width - 8}px)`;
+  }).subscribe(status => {
+    ready = status === 'SUBSCRIBED';
+    statusEl.textContent = ready ? 'Đang ở phòng ' + room : 'Mất kết nối phòng ' + room;
+  });
+
+  setInterval(() => { // tối đa 5 tin/giây, đứng yên thì 3 giây gửi 1 lần
+    const now = Date.now();
+    for (const id in peers) if (now - peers[id].seen > 8000) { peers[id].el.remove(); delete peers[id]; }
+    if (!ready || mouse.x === -999) return;
+    const m = { id: me, x: +((mouse.x - box.left) / box.width).toFixed(3), y: +((mouse.y - box.top) / box.width).toFixed(3) };
+    const key = m.x + ',' + m.y;
+    if (key === sent && now - sentAt < 3000) return;
+    sent = key; sentAt = now;
+    channel.send({ type: 'broadcast', event: 'glove', payload: m });
+  }, 200);
+}
+</script>
+</body>
+</html>
