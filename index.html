@@ -187,6 +187,7 @@
       let box,
         cap = [],
         balls = [];
+      let nextBallId = 1;
       const ROOM_WIDTH = 960;
       const ROOM_HEIGHT = 640;
       let stage, roomGame, bits = [];
@@ -301,6 +302,7 @@
             if (!mouse.making)
               balls.push(
                 (mouse.making = {
+                  id: nextBallId++,
                   x: Math.max(box.left + 16, Math.min(box.right - 16, mouse.x)),
                   r: 3,
                   vx: 0,
@@ -628,8 +630,11 @@
           ctx.fill();
           if (players) snowWork(dt, players);
           drawRoofSnow();
-          for (const ball of balls)
-            if (!ball.broken && Number.isFinite(ball.y)) drawBall(ball);
+          for (const ball of balls) {
+            if (!ball.broken && Number.isFinite(ball.y)) {
+              drawBall(roomGame?.displayBall(ball) ?? ball);
+            }
+          }
           drawEffects(dt);
         }
         requestAnimationFrame(frame);
@@ -682,12 +687,17 @@
           held.y = box.top - held.r;
         }
       }
-      function applyAction(player, action) {
+      function pickBall(player, ballId) {
+        return balls.find((ball) =>
+          (ballId === undefined || ball.id === ballId) &&
+          !ball.broken && !ball.holder && !ball.holderId &&
+          Math.hypot(ball.x - player.x, ball.y - player.y) < ball.r + 10,
+        );
+      }
+      function applyAction(player, action, ballId) {
         if (action === "down" && !player.held) {
           player.dx = 0;
-          const ball = balls.find((b) =>
-            !b.broken && !b.holder && Math.hypot(b.x - player.x, b.y - player.y) < b.r + 10,
-          );
+          const ball = pickBall(player, ballId);
           if (!ball) return;
           player.held = ball;
           player.making = null;
@@ -860,13 +870,17 @@
           );
 
         const me = Math.random().toString(36).slice(2);
+        mouse.id = me;
         let joinedAt = Date.now();
         const channel = supabase
           .createClient(SUPABASE_URL, SUPABASE_KEY)
           .channel("tuyet-map-" + room, { config: { presence: { key: me } } });
         const peers = new Map();
+        const dragTimeout = 750;
         let members = new Set();
         let host = null;
+        let actionId = 0;
+        let drag = null;
         let ready = false,
           sent = "",
           sentAt = 0;
@@ -887,11 +901,58 @@
           if (!action && key === sent && now - sentAt < 3000) return;
           sent = key;
           sentAt = now;
-          broadcast("glove", { ...input, t: trail.at(-1)?.t ?? 0, action });
+          const message = { ...input, t: trail.at(-1)?.t ?? 0, action };
+          if (host && host !== me) {
+            if (action === "down") {
+              message.actionId = ++actionId;
+              const ball = pickBall(mouse);
+              drag = null;
+              if (Number.isSafeInteger(ball?.id)) {
+                drag = {
+                  id: ball.id, grab: actionId, ox: ball.x - x, oy: ball.y - y,
+                  until: now + dragTimeout,
+                };
+                message.ballId = ball.id;
+              }
+            } else if (action === "up" || action === "cancel") {
+              message.actionId = ++actionId;
+              if (action === "up" && drag) {
+                drag.drop = { actionId, x: x + drag.ox, y: y + drag.oy };
+                drag.until = now + dragTimeout;
+              } else {
+                drag = null;
+              }
+            }
+          }
+          broadcast("glove", message);
+        }
+
+        function displayBall(ball) {
+          if (!drag || ball.id !== drag.id) return ball;
+          if (Date.now() >= drag.until) {
+            drag = null;
+            return ball;
+          }
+          const x = drag.drop?.x ?? mouse.x + drag.ox;
+          const y = drag.drop?.y ?? mouse.y + drag.oy;
+          return { ...ball, x, y };
+        }
+
+        function reconcileDrag(processedAction) {
+          if (!drag) return;
+          const ball = balls.find(ball => ball.id === drag.id);
+          if (!ball || (ball.holderId && ball.holderId !== me) ||
+              (drag.drop && processedAction >= drag.drop.actionId) ||
+              (processedAction >= drag.grab && ball.holderId !== me)) {
+            drag = null;
+          } else if (!drag.drop && ball.holderId === me) {
+            drag.until = Date.now() + dragTimeout;
+          }
         }
 
         roomGame = {
           sendInput,
+          displayBall,
           sendShatter: (x, r) => broadcast("shatter", { id: me, x, r }),
           simulationPlayers: () => ready && host === me
             ? [mouse, ...Array.from(peers.values(), peer => peer.player)]
@@ -906,10 +967,17 @@
           members = new Set(ordered.map(member => member.id));
           if (!ready || !members.has(me)) return;
           const nextHost = ordered[0].id;
+          if (host !== nextHost) drag = null;
           if (host === me && nextHost !== me) {
             for (const player of roomGame.simulationPlayers()) {
               applyAction(player, "cancel");
               player.making = null;
+            }
+          }
+          if (host !== me && nextHost === me) {
+            for (const ball of balls) {
+              ball.id ??= nextBallId++;
+              ball.holderId = null;
             }
           }
           host = nextHost;
@@ -935,7 +1003,7 @@
               el.innerHTML =
                 '<img alt=""><div style="font:12px sans-serif;white-space:nowrap;background:#000a;color:#fff;border-radius:6px;padding:1px 6px"></div>';
               document.body.append(el);
-              p = { el, player: newPlayer() };
+              p = { el, player: { ...newPlayer(), id: m.id } };
               peers.set(m.id, p);
             }
             const color = /^#[0-9a-f]{6}$/i.test(m.color) ? m.color : "#ffffff";
@@ -946,9 +1014,13 @@
               if (host === me) applyAction(p.player, "cancel");
               hidePointer(p.player);
             } else {
+              if (host === me && Number.isSafeInteger(m.actionId)) {
+                if (m.actionId <= (p.actionId ?? 0)) return;
+                p.actionId = m.actionId;
+              }
               if (m.t !== p.player.trail.at(-1)?.t || m.action)
                 track(p.player, m.x, m.y, m.t);
-              if (host === me) applyAction(p.player, m.action);
+              if (host === me) applyAction(p.player, m.action, m.ballId);
             }
             positionGlove(p);
           })
@@ -960,8 +1032,11 @@
                   ball && [ball.x, ball.y, ball.r, ball.angle, ball.vx, ball.vy].every(Number.isFinite) && ball.r > 0)) return;
             cap = map.cap;
             pile = map.pile;
-            balls = map.balls.map(({ x, y, r, angle, vx, vy, fallen }) =>
-              ({ x, y, r, angle, vx, vy, fallen: Boolean(fallen), inside: new WeakSet() }));
+            balls = map.balls.map(({ id, x, y, r, angle, vx, vy, fallen, holderId }) => {
+              if (Number.isSafeInteger(id)) nextBallId = Math.max(nextBallId, id + 1);
+              return { id, x, y, r, angle, vx, vy, fallen: Boolean(fallen), holderId, inside: new WeakSet() };
+            });
+            reconcileDrag(map.actions?.[me] ?? 0);
           })
           .on("broadcast", { event: "shatter" }, ({ payload: effect }) => {
             if (ready && host && host !== me && effect?.id === host &&
@@ -977,6 +1052,7 @@
             }
             ready = status === "SUBSCRIBED";
             host = null;
+            drag = null;
             statusEl.textContent = ready ? "Đang vào phòng…" : "Mất kết nối";
             if (ready) {
               channel.track({ joinedAt }).then(result => {
@@ -996,9 +1072,11 @@
             id: me,
             cap: cap.map(round),
             pile: pile.map(round),
+            actions: Object.fromEntries(Array.from(peers, ([id, peer]) => [id, peer.actionId ?? 0])),
             balls: balls.filter(ball => !ball.broken && Number.isFinite(ball.y))
-              .map(({ x, y, r, angle, vx, vy, fallen, holder }) =>
-                ({ x, y, r, angle, vx, vy, fallen: fallen || Boolean(holder) })),
+              .map(({ id, x, y, r, angle, vx, vy, fallen, holder }) => ({
+                id, x, y, r, angle, vx, vy, fallen: fallen || Boolean(holder), holderId: holder?.id,
+              })),
           });
         }, 100);
       }
