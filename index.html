@@ -681,7 +681,6 @@
       const room = clean(new URLSearchParams(location.search).get("room"));
       const statusEl = $("status");
       const codeInput = $("code");
-      // chuỗi giữ chỗ __SUPABASE_URL__ không được tính là đã cấu hình
       const configured = SUPABASE_URL.startsWith("https://") && window.supabase;
 
       // ----- tên và màu găng (nhớ trên máy này) -----

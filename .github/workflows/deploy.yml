@@ -12,13 +12,43 @@ jobs:
     environment: github-pages
     steps:
       - uses: actions/checkout@v4
-      - name: Add key and URL to index.html
+      - name: Build GitHub Pages site
         env:
-          URL: ${{ secrets.SUPABASE_URL }}
-          KEY: ${{ secrets.SUPABASE_KEY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
         run: |
-          mkdir site
-          sed -e "s|__SUPABASE_URL__|$URL|" -e "s|__SUPABASE_KEY__|$KEY|" index.html > site/index.html
+          node <<'NODE'
+          const { mkdirSync, readFileSync, writeFileSync } = require('node:fs');
+
+          function isBrowserKey(key) {
+            if (/^sb_publishable_[\w-]+$/.test(key)) return true;
+
+            const parts = key.split('.');
+            if (parts.length !== 3 || !parts.every(part => /^[\w-]+$/.test(part))) return false;
+
+            try {
+              const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+              return claims?.role === 'anon';
+            } catch {
+              return false;
+            }
+          }
+
+          const url = process.env.SUPABASE_URL.trim();
+          const key = process.env.SUPABASE_KEY.trim();
+          if (url || key) {
+            if (!url.startsWith('https://') || !isBrowserKey(key)) {
+              throw new Error('Set SUPABASE_URL to an HTTPS URL and SUPABASE_KEY to a publishable or legacy anon key.');
+            }
+          }
+
+          const html = readFileSync('index.html', 'utf8');
+          const pagesHtml = html.replace(/^[ \t]*<script src="config\.local\.js"><\/script>\r?\n/m, '');
+
+          mkdirSync('site');
+          writeFileSync('site/index.html', pagesHtml);
+          writeFileSync('site/config.js', `window.CONFIG = ${JSON.stringify({ url, key })};\n`);
+          NODE
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
