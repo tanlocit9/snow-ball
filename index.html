@@ -197,19 +197,29 @@
       const rand = (a, b) => a + Math.random() * (b - a);
       // tên nào ở đây thì khi cầu vỡ văng ra icon (không phân biệt hoa thường)
       window.SPECIAL = { THV: "❤️", EMVIT: "😝" };
-      const specialIcon = () => {
-        const name = (document.getElementById("nick")?.value || "")
-          .trim()
-          .toUpperCase();
-        return Object.entries(window.SPECIAL || {}).find(
-          ([key]) => key.toUpperCase() === name,
+      const iconImages = new Map();
+      let specialIconImage = null;
+      function updateSpecialIcon(name) {
+        const normalized = name.trim().toUpperCase();
+        const icon = Object.entries(window.SPECIAL || {}).find(
+          ([key]) => key.toUpperCase() === normalized,
         )?.[1];
-      };
-      function drawIcon(icon, x, y, size) {
-        ctx.font = `${size}px sans-serif`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(icon, x, y);
+        if (!icon) {
+          specialIconImage = null;
+          return;
+        }
+
+        if (!iconImages.has(icon)) {
+          const image = document.createElement("canvas");
+          image.width = image.height = 128;
+          const imageCtx = image.getContext("2d");
+          imageCtx.font = "96px sans-serif";
+          imageCtx.textAlign = "center";
+          imageCtx.textBaseline = "middle";
+          imageCtx.fillText(icon, 64, 64);
+          iconImages.set(icon, image);
+        }
+        specialIconImage = iconImages.get(icon);
       }
 
       function newFlake(anywhere) {
@@ -463,9 +473,9 @@
         ctx.translate(p.x, p.y);
         ctx.rotate(p.angle);
         ctx.globalAlpha = Math.min(1, p.life);
-        const icon = specialIcon();
-        if (icon) {
-          drawIcon(icon, 0, 0, p.r * 2.2);
+        if (specialIconImage) {
+          const size = p.r * 2.2 * (128 / 96);
+          ctx.drawImage(specialIconImage, -size / 2, -size / 2, size, size);
           ctx.restore();
           return;
         }
@@ -780,17 +790,26 @@
       me_.innerHTML =
         '<input id="nick" maxlength="12" placeholder="Tên bạn"><input id="color" type="color" title="Màu găng">';
       statusEl.before(me_);
-      $("nick").value = profile.name;
-      $("color").value = profile.color;
+      const nickInput = $("nick");
+      const colorInput = $("color");
+      nickInput.value = profile.name;
+      colorInput.value = profile.color;
+      updateSpecialIcon(nickInput.value);
       const saveProfile = () => {
-        profile.name = $("nick").value.trim();
-        profile.color = $("color").value;
-        paint();
         try {
           localStorage.setItem("gang-tay", JSON.stringify(profile));
         } catch {}
       };
-      $("nick").oninput = $("color").oninput = saveProfile;
+      nickInput.oninput = () => {
+        profile.name = nickInput.value.trim();
+        updateSpecialIcon(profile.name);
+        saveProfile();
+      };
+      colorInput.oninput = () => {
+        profile.color = colorInput.value;
+        paint();
+        saveProfile();
+      };
 
       // ----- tạo phòng / vào phòng -----
       function enter(code) {
