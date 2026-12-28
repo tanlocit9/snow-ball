@@ -50,6 +50,19 @@
         --eave: min(34px, 5vw);
         width: clamp(260px, 70vw, 82vw);
       }
+      .room-stage {
+        position: fixed;
+        left: 0;
+        top: 0;
+        transform-origin: top left;
+      }
+      .room-stage main {
+        --eave: 34px;
+        position: absolute;
+        left: 15%;
+        top: 52%;
+        width: 70%;
+      }
       /* mái ngói: mép trên phẳng đúng bằng bề ngang nhà, hai đầu vát xuống */
       .roof {
         height: 40px;
@@ -174,13 +187,13 @@
       let box,
         cap = [],
         balls = [];
-      let pressing = false,
-        making = null,
-        held = null,
-        trail = [],
-        bits = [];
+      const ROOM_WIDTH = 960;
+      const ROOM_HEIGHT = 640;
+      let stage, roomGame, bits = [];
+      let view = { x: 0, y: 0, scale: 1 };
       const CEIL = 15; // chạm độ cao này của bầu trời thì cầu vỡ
-      const mouse = { x: -999, y: -999, dx: 0 };
+      const newPlayer = () => ({ x: -999, y: -999, dx: 0, trail: [] });
+      const mouse = newPlayer();
       const rand = (a, b) => a + Math.random() * (b - a);
       // tên nào ở đây thì khi cầu vỡ văng ra icon (không phân biệt hoa thường)
       window.SPECIAL = { THV: "❤️", EMVIT: "😝" };
@@ -212,19 +225,38 @@
 
       function resize() {
         const dpr = window.devicePixelRatio || 1;
-        w = innerWidth;
-        h = innerHeight;
-        canvas.width = w * dpr;
-        canvas.height = h * dpr;
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        canvas.width = innerWidth * dpr;
+        canvas.height = innerHeight * dpr;
+        if (stage) {
+          const scale = Math.min(innerWidth / ROOM_WIDTH, innerHeight / ROOM_HEIGHT);
+          view = {
+            x: (innerWidth - ROOM_WIDTH * scale) / 2,
+            y: (innerHeight - ROOM_HEIGHT * scale) / 2,
+            scale,
+          };
+          stage.style.transform = `translate(${view.x}px, ${view.y}px) scale(${scale})`;
+        }
+        ctx.setTransform(
+          dpr * view.scale, 0, 0, dpr * view.scale, dpr * view.x, dpr * view.y,
+        );
+        if (stage && w === ROOM_WIDTH && h === ROOM_HEIGHT && roomGame) return;
+        w = stage ? ROOM_WIDTH : innerWidth;
+        h = stage ? ROOM_HEIGHT : innerHeight;
         const count = Math.min(220, Math.floor((w * h) / 6000)); // số bông tuyết
         flakes = Array.from({ length: count }, () => newFlake(true));
         pile = new Array(Math.ceil(w / 4) + 1).fill(0);
-        box = win.getBoundingClientRect();
+        box = stage
+          ? {
+              left: win.offsetLeft,
+              right: win.offsetLeft + win.offsetWidth,
+              top: win.offsetTop,
+              width: win.offsetWidth,
+            }
+          : win.getBoundingClientRect();
         cap = new Array(Math.floor(box.width / 4) + 1).fill(0);
         balls = [];
-        making = null;
-        held = null;
+        mouse.making = null;
+        mouse.held = null;
         bits = [];
       }
 
@@ -238,8 +270,7 @@
         }
       }
 
-      // vẽ lớp tuyết trên nóc cửa sổ và các quả cầu
-      function snowWork(dt) {
+      function makeSnowball(mouse, dt) {
         const col = Math.round((mouse.x - box.left) / 4);
         const onSnow =
           col >= 0 &&
@@ -247,8 +278,8 @@
           mouse.y > box.top - 42 &&
           mouse.y < box.top + 12;
         // găng rời lớp tuyết thì quả đang vo coi như xong
-        if (!onSnow) making = null;
-        if (onSnow && !held) {
+        if (!onSnow || mouse.making?.broken) mouse.making = null;
+        if (onSnow && !mouse.held) {
           for (
             let k = Math.max(0, col - 4);
             k <= Math.min(cap.length - 1, col + 4);
@@ -257,43 +288,47 @@
             const take = Math.min(cap[k], 60 * dt);
             if (!take) continue;
             cap[k] -= take;
-            // mỗi lần bấm giữ chỉ vo đúng một quả
-            if (!making)
+            if (!mouse.making)
               balls.push(
-                (making = {
+                (mouse.making = {
                   x: Math.max(box.left + 16, Math.min(box.right - 16, mouse.x)),
                   r: 3,
                   vx: 0,
                   vy: 0,
                   angle: 0,
                   fallen: false,
-                  inside: true,
+                  inside: new WeakSet([mouse]),
                 }),
               );
-            making.r = Math.max(
-              making.r,
-              Math.min(34, Math.sqrt(making.r * making.r + take * 3)),
+            mouse.making.r = Math.max(
+              mouse.making.r,
+              Math.min(34, Math.sqrt(mouse.making.r * mouse.making.r + take * 3)),
             ); // không làm nhỏ quả đã gộp
           }
         }
+      }
+
+      function drawRoofSnow() {
         ctx.globalAlpha = 1;
         ctx.beginPath();
         ctx.moveTo(box.left, box.top);
         cap.forEach((c, i) => ctx.lineTo(box.left + i * 4, box.top - c));
         ctx.lineTo(box.left + (cap.length - 1) * 4, box.top);
         ctx.fill();
+      }
 
+      function snowWork(dt, players) {
+        for (const player of players) makeSnowball(player, dt);
         // rơi xuống đáy thì mất
         balls = balls.filter(
-          (b) => !b.broken && (b.y === undefined || b.y - b.r < h),
+          (b) => !b.broken && (b.holder || b.y === undefined || b.y - b.r < h),
         );
-        collide();
+        collide(players);
         balls.forEach((b) => {
-          if (b === held) {
+          if (b.holder) {
             // đang cầm trên tay: đi theo găng
-            b.x = mouse.x + b.ox;
-            b.y = mouse.y + b.oy; // giữ nguyên chỗ đã nắm
-            drawBall(b);
+            b.x = b.holder.x + b.ox;
+            b.y = b.holder.y + b.oy;
             return;
           }
           if (b.x < box.left || b.x > box.right) b.fallen = true; // qua mép là rơi
@@ -322,17 +357,21 @@
               b.y = box.top - b.r;
             }
           }
-          const dx = b.x - mouse.x;
           // đẩy: chỉ khi găng tay đang di chuyển về phía quả cầu
           // chỉ đẩy khi găng đi từ ngoài vào quả cầu (kể cả quả vừa vo)
-          const inside = Math.hypot(dx, b.y - mouse.y) < b.r + 14;
-          if (inside && !b.inside && !held && !b.fallen && mouse.dx * dx > 0) {
-            b.vx =
-              Math.sign(dx) *
-              Math.max(60, Math.min(300, Math.abs(mouse.dx) * 15));
-            if (b === making) making = null;
+          for (const player of players) {
+            const dx = b.x - player.x;
+            const inside = Math.hypot(dx, b.y - player.y) < b.r + 14;
+            if (
+              inside && !b.inside.has(player) && !player.held &&
+              !b.fallen && player.dx * dx > 0
+            ) {
+              b.vx = Math.sign(dx) * Math.max(60, Math.min(300, Math.abs(player.dx) * 15));
+              if (b === player.making) player.making = null;
+            }
+            if (inside) b.inside.add(player);
+            else b.inside.delete(player);
           }
-          b.inside = inside;
           b.x += b.vx * dt;
           b.angle += (b.vx * dt) / b.r;
           if (!b.fallen) b.vx *= Math.pow(0.3, dt); // ma sát
@@ -348,9 +387,11 @@
             cap[k] -= take;
             b.r = Math.max(b.r, Math.min(34, Math.sqrt(b.r * b.r + take * 3))); // không làm nhỏ quả đã gộp
           }
-          drawBall(b);
         });
-        mouse.dx = 0;
+        for (const player of players) player.dx = 0;
+      }
+
+      function drawEffects(dt) {
         // bông tuyết văng ra khi cầu vỡ
         bits = bits.filter((p) => {
           p.vy += 160 * dt;
@@ -367,7 +408,7 @@
       }
 
       // các quả cầu chạm nhau thì gộp làm một
-      function collide() {
+      function collide(players) {
         for (let i = 0; i < balls.length; i++) {
           for (let j = i + 1; j < balls.length; j++) {
             let a = balls[i],
@@ -376,11 +417,12 @@
               continue;
             if (Math.hypot(b.x - a.x, b.y - a.y) > a.r + b.r) continue;
             // giữ quả đang cầm, nếu không thì giữ quả to hơn
-            if (b === held || (a !== held && b.r > a.r)) [a, b] = [b, a];
+            if (a.holder && b.holder) continue;
+            if (b.holder || (!a.holder && b.r > a.r)) [a, b] = [b, a];
             const ma = a.r * a.r,
               mb = b.r * b.r,
               m = ma + mb;
-            if (a !== held) {
+            if (!a.holder) {
               a.x = (a.x * ma + b.x * mb) / m;
               a.y = (a.y * ma + b.y * mb) / m;
               a.vx = (a.vx * ma + b.vx * mb) / m;
@@ -388,7 +430,8 @@
               a.fallen = a.fallen && b.fallen;
             }
             a.r = Math.min(70, Math.sqrt(m)); // cộng diện tích hai quả
-            if (making === b) making = a;
+            for (const player of players)
+              if (player.making === b) player.making = a;
             b.broken = true;
           }
         }
@@ -396,10 +439,15 @@
 
       function shatter(b) {
         b.broken = true;
-        for (let i = 0; i < b.r * 1.2; i++)
+        addShatterEffect(b.x, b.r);
+        roomGame?.sendShatter(b.x, b.r);
+      }
+
+      function addShatterEffect(x, r) {
+        for (let i = 0; i < r * 1.2; i++)
           bits.push({
-            x: b.x + rand(-b.r, b.r),
-            y: CEIL + rand(0, b.r),
+            x: x + rand(-r, r),
+            y: CEIL + rand(0, r),
             r: rand(4, 10),
             vx: rand(-240, 240),
             vy: rand(-80, 160),
@@ -518,7 +566,11 @@
       function frame(time) {
         const dt = Math.min((time - last) / 1000, 0.05);
         last = time;
-        ctx.clearRect(0, 0, w, h);
+        ctx.save();
+        ctx.resetTransform();
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.restore();
+        const players = roomGame ? roomGame.simulationPlayers() : [mouse];
         drawSky();
         drawTrees();
         {
@@ -541,14 +593,14 @@
             ) {
               for (let d = -3; d <= 3; d++) {
                 const j = k + d;
-                if (j >= 0 && j < cap.length && cap[j] < 26)
+                if (players && j >= 0 && j < cap.length && cap[j] < 26)
                   cap[j] += f.r * 0.45 * (1 - Math.abs(d) / 4);
               }
               flakes[i] = newFlake(false);
               continue;
             }
             if (f.y > h - (pile[Math.round(f.x / 4)] || 0)) {
-              settle(f.x, f.r);
+              if (players) settle(f.x, f.r);
               flakes[i] = newFlake(false);
               continue;
             }
@@ -564,38 +616,42 @@
           pile.forEach((p, i) => ctx.lineTo(i * 4, h - p));
           ctx.lineTo(w, h);
           ctx.fill();
-          snowWork(dt);
+          if (players) snowWork(dt, players);
+          drawRoofSnow();
+          for (const ball of balls)
+            if (!ball.broken && Number.isFinite(ball.y)) drawBall(ball);
+          drawEffects(dt);
         }
         requestAnimationFrame(frame);
       }
 
-      function track(e) {
-        mouse.dx = e.clientX - (mouse.x === -999 ? e.clientX : mouse.x);
-        mouse.x = e.clientX;
-        mouse.y = e.clientY;
-        targetWind = (e.clientX / w - 0.5) * 30; // gió theo chuột
+      function track(player, x, y, t) {
+        player.dx = player.x === -999 ? 0 : x - player.x;
+        player.x = x;
+        player.y = y;
+        player.trail.push({ x, y, t });
+        while (player.trail.length > 16 || t - player.trail[0].t > 100)
+          player.trail.shift();
       }
-      addEventListener("pointermove", (e) => {
-        track(e);
-        // nhớ đường đi 100ms gần nhất để tính lực ném
-        trail.push({ x: e.clientX, y: e.clientY, t: e.timeStamp });
-        while (trail.length && e.timeStamp - trail[0].t > 100) trail.shift();
-      });
-      function release(e) {
+      function pointerAt(e) {
+        const x = (e.clientX - view.x) / view.scale;
+        const y = (e.clientY - view.y) / view.scale;
+        track(mouse, x, y, e.timeStamp);
+        targetWind = (x / w - 0.5) * 30;
+      }
+      function release(player) {
+        const held = player.held;
         if (!held) return;
+        held.holder = null;
+        player.held = null;
         // bấm mà không kéo đi đâu: cầu ở yên như cũ
-        if (
-          Math.hypot(e.clientX - held.start.x, e.clientY - held.start.y) < 6
-        ) {
-          held = null;
-          return;
-        }
-        held.x = e.clientX + held.ox;
-        held.y = e.clientY + held.oy;
-        const first = trail.find((p) => e.timeStamp - p.t <= 100);
-        const time = first ? Math.max(e.timeStamp - first.t, 16) / 1000 : 1;
-        let vx = first ? (e.clientX - first.x) / time : 0;
-        let vy = first ? (e.clientY - first.y) / time : 0;
+        if (Math.hypot(player.x - held.start.x, player.y - held.start.y) < 6) return;
+        held.x = player.x + held.ox;
+        held.y = player.y + held.oy;
+        const first = player.trail[0];
+        const time = Math.max(player.trail.at(-1).t - first.t, 16) / 1000;
+        const vx = (player.x - first.x) / time;
+        const vy = (player.y - first.y) / time;
         // đưa tay nhẹ thì chỉ đặt cầu xuống, phải vẩy mạnh mới ném
         const power = Math.hypot(vx, vy) < 500 ? 0 : 0.6;
         const clamp = (v) => Math.max(-1400, Math.min(1400, v * power));
@@ -615,51 +671,62 @@
           held.fallen = false;
           held.y = box.top - held.r;
         }
-        held = null;
       }
-      addEventListener("pointerup", release);
-      // trình duyệt huỷ thao tác thì chỉ buông cầu, không ném
-      addEventListener("pointercancel", () => {
-        if (!held) return;
-        held.fallen = true;
-        held.vx = held.vy = 0;
-        held = null;
-      });
+      function applyAction(player, action) {
+        if (action === "down" && !player.held) {
+          player.dx = 0;
+          const ball = balls.find((b) =>
+            !b.broken && !b.holder && Math.hypot(b.x - player.x, b.y - player.y) < b.r + 10,
+          );
+          if (!ball) return;
+          player.held = ball;
+          player.making = null;
+          ball.holder = player;
+          ball.ox = ball.x - player.x;
+          ball.oy = ball.y - player.y;
+          ball.start = { x: player.x, y: player.y };
+          player.trail = player.trail.slice(-1);
+        } else if (action === "up") {
+          release(player);
+        } else if (action === "cancel" && player.held) {
+          player.held.fallen = true;
+          player.held.vx = player.held.vy = 0;
+          player.held.holder = null;
+          player.held = null;
+        }
+      }
+      function localAction(action) {
+        if (!roomGame || roomGame.simulationPlayers()) applyAction(mouse, action);
+        roomGame?.sendInput(action);
+      }
+      function hidePointer(player) {
+        player.x = player.y = -999;
+        player.making = null;
+        player.trail = [];
+      }
+      addEventListener("pointermove", pointerAt);
       addEventListener("dragstart", (e) => e.preventDefault());
       addEventListener("pointerdown", (e) => {
-        track(e);
-        if (e.target.closest("button, input")) return; // để bấm và gõ bình thường
-        e.preventDefault(); // không cho bôi đen / kéo chữ
-        pressing = true;
-        mouse.dx = 0;
-        // bấm trúng quả cầu thì nhấc lên
-        held =
-          balls.find(
-            (b) => Math.hypot(b.x - mouse.x, b.y - mouse.y) < b.r + 10,
-          ) || null;
-        if (held) {
-          making = null;
-          held.ox = held.x - mouse.x;
-          held.oy = held.y - mouse.y;
-          held.start = { x: e.clientX, y: e.clientY };
-        }
-        if (held) {
-          trail = [{ x: e.clientX, y: e.clientY, t: e.timeStamp }];
+        if (e.target.closest("button, input, .panel")) return;
+        e.preventDefault();
+        pointerAt(e);
+        localAction("down");
+      });
+      addEventListener("pointerup", (e) => {
+        pointerAt(e);
+        localAction("up");
+        if (e.pointerType !== "mouse") {
+          hidePointer(mouse);
+          roomGame?.sendInput("hide");
         }
       });
-      ["pointerup", "pointercancel"].forEach((t) =>
-        addEventListener(t, (e) => {
-          pressing = false;
-          if (e.pointerType !== "mouse") {
-            mouse.x = mouse.y = -999;
-            making = null;
-          }
-        }),
-      );
-      addEventListener("blur", () => {
-        pressing = false;
-        making = null;
-      });
+      for (const event of ["pointercancel", "blur"]) {
+        addEventListener(event, () => {
+          localAction("cancel");
+          hidePointer(mouse);
+          roomGame?.sendInput("hide");
+        });
+      }
       addEventListener("resize", resize);
       resize();
       requestAnimationFrame(frame);
@@ -758,7 +825,13 @@
         panel.addEventListener("pointerdown", (e) => e.stopPropagation()); // không vo/cầm cầu khi bấm bảng
         document.body.append(panel);
         document.querySelector(".room").remove();
-        resize(); // nhà thấp đi nên đo lại vị trí mái
+        stage = document.createElement("div");
+        stage.className = "room-stage";
+        stage.style.width = `${ROOM_WIDTH}px`;
+        stage.style.height = `${ROOM_HEIGHT}px`;
+        win.before(stage);
+        stage.append(win);
+        resize();
         statusEl.textContent = "Đang kết nối…";
         $("leave").onclick = () => (location.search = "");
         $("copy").onclick = () =>
@@ -767,18 +840,75 @@
             () => ($("copy").textContent = "Không chép được"),
           );
 
-        const me = Math.random().toString(36).slice(2, 8);
+        const me = Math.random().toString(36).slice(2);
+        let joinedAt = Date.now();
         const channel = supabase
           .createClient(SUPABASE_URL, SUPABASE_KEY)
-          .channel("tuyet-" + room);
-        const peers = {};
+          .channel("tuyet-map-" + room, { config: { presence: { key: me } } });
+        const peers = new Map();
+        let members = new Set();
+        let host = null;
         let ready = false,
           sent = "",
           sentAt = 0;
+        const broadcast = (event, payload) => channel.send({ type: "broadcast", event, payload });
+
+        function positionGlove(peer) {
+          const { player, el } = peer;
+          el.hidden = player.x === -999;
+          el.style.transform = `translate(${view.x + player.x * view.scale - 11}px, ${view.y + player.y * view.scale - 8}px)`;
+        }
+
+        function sendInput(action = "") {
+          if (!ready) return;
+          const { x, y, trail } = mouse;
+          const input = { id: me, name: profile.name, color: profile.color, x, y };
+          const key = JSON.stringify(input);
+          const now = Date.now();
+          if (!action && key === sent && now - sentAt < 3000) return;
+          sent = key;
+          sentAt = now;
+          broadcast("glove", { ...input, t: trail.at(-1)?.t ?? 0, action });
+        }
+
+        roomGame = {
+          sendInput,
+          sendShatter: (x, r) => broadcast("shatter", { id: me, x, r }),
+          simulationPlayers: () => ready && host === me
+            ? [mouse, ...Array.from(peers.values(), peer => peer.player)]
+            : null,
+        };
+
+        function syncMembers() {
+          const ordered = Object.entries(channel.presenceState())
+            .map(([id, entries]) => ({ id, joinedAt: entries[0]?.joinedAt }))
+            .filter(member => Number.isFinite(member.joinedAt))
+            .sort((a, b) => a.joinedAt - b.joinedAt || a.id.localeCompare(b.id));
+          members = new Set(ordered.map(member => member.id));
+          if (!ready || !members.has(me)) return;
+          const nextHost = ordered[0].id;
+          if (host === me && nextHost !== me) {
+            for (const player of roomGame.simulationPlayers()) {
+              applyAction(player, "cancel");
+              player.making = null;
+            }
+          }
+          host = nextHost;
+          for (const [id, peer] of peers) {
+            if (members.has(id)) continue;
+            applyAction(peer.player, "cancel");
+            peer.el.remove();
+            peers.delete(id);
+          }
+          statusEl.textContent = `Đã kết nối · ${members.size} người`;
+        }
 
         channel
+          .on("presence", { event: "sync" }, syncMembers)
           .on("broadcast", { event: "glove" }, ({ payload: m }) => {
-            let p = peers[m.id];
+            if (!ready || !m || m.id === me || !members.has(m.id) ||
+                ![m.x, m.y, m.t].every(Number.isFinite)) return;
+            let p = peers.get(m.id);
             if (!p) {
               const el = document.createElement("div");
               el.style.cssText =
@@ -786,42 +916,72 @@
               el.innerHTML =
                 '<img alt=""><div style="font:12px sans-serif;white-space:nowrap;background:#000a;color:#fff;border-radius:6px;padding:1px 6px"></div>';
               document.body.append(el);
-              p = peers[m.id] = { el };
+              p = { el, player: newPlayer() };
+              peers.set(m.id, p);
             }
-            p.seen = Date.now();
             const color = /^#[0-9a-f]{6}$/i.test(m.color) ? m.color : "#ffffff";
             if (p.color !== color)
               p.el.firstChild.src = gloveOf((p.color = color));
             p.el.lastChild.textContent = String(m.name || "Khách").slice(0, 12);
-            p.el.style.transform = `translate(${box.left + m.x * box.width - 11}px, ${box.top + m.y * box.width - 8}px)`;
+            if (m.action === "hide" || m.x === -999) {
+              if (host === me) applyAction(p.player, "cancel");
+              hidePointer(p.player);
+            } else {
+              if (m.t !== p.player.trail.at(-1)?.t || m.action)
+                track(p.player, m.x, m.y, m.t);
+              if (host === me) applyAction(p.player, m.action);
+            }
+            positionGlove(p);
+          })
+          .on("broadcast", { event: "map" }, ({ payload: map }) => {
+            if (!ready || !map || !host || host === me || map.id !== host ||
+                !Array.isArray(map.cap) || map.cap.length !== cap.length || !map.cap.every(Number.isFinite) ||
+                !Array.isArray(map.pile) || map.pile.length !== pile.length || !map.pile.every(Number.isFinite) ||
+                !Array.isArray(map.balls) || !map.balls.every(ball =>
+                  ball && [ball.x, ball.y, ball.r, ball.angle, ball.vx, ball.vy].every(Number.isFinite) && ball.r > 0)) return;
+            cap = map.cap;
+            pile = map.pile;
+            balls = map.balls.map(({ x, y, r, angle, vx, vy, fallen }) =>
+              ({ x, y, r, angle, vx, vy, fallen: Boolean(fallen), inside: new WeakSet() }));
+          })
+          .on("broadcast", { event: "shatter" }, ({ payload: effect }) => {
+            if (ready && host && host !== me && effect?.id === host &&
+                Number.isFinite(effect.x) && effect.r > 0 && effect.r <= 70)
+              addShatterEffect(effect.x, effect.r);
           })
           .subscribe((status) => {
+            if (ready && status !== "SUBSCRIBED" && host === me) {
+              for (const player of roomGame.simulationPlayers()) {
+                applyAction(player, "cancel");
+                player.making = null;
+              }
+            }
             ready = status === "SUBSCRIBED";
-            statusEl.textContent = ready ? "Đã kết nối" : "Mất kết nối";
+            host = null;
+            statusEl.textContent = ready ? "Đang vào phòng…" : "Mất kết nối";
+            if (ready) {
+              channel.track({ joinedAt }).then(result => {
+                if (ready && result !== "ok") statusEl.textContent = "Không vào được phòng";
+              });
+            } else {
+              joinedAt = Date.now();
+            }
           });
 
+        addEventListener("resize", () => peers.forEach(positionGlove));
         setInterval(() => {
-          // tối đa 5 tin/giây, đứng yên thì 3 giây gửi 1 lần
-          const now = Date.now();
-          for (const id in peers)
-            if (now - peers[id].seen > 8000) {
-              peers[id].el.remove();
-              delete peers[id];
-            }
-          if (!ready || mouse.x === -999) return;
-          const m = {
+          sendInput();
+          if (!ready || host !== me || members.size < 2) return;
+          const round = value => Math.round(value * 10) / 10;
+          broadcast("map", {
             id: me,
-            name: profile.name,
-            color: profile.color,
-            x: +((mouse.x - box.left) / box.width).toFixed(3),
-            y: +((mouse.y - box.top) / box.width).toFixed(3),
-          };
-          const key = JSON.stringify(m);
-          if (key === sent && now - sentAt < 3000) return;
-          sent = key;
-          sentAt = now;
-          channel.send({ type: "broadcast", event: "glove", payload: m });
-        }, 200);
+            cap: cap.map(round),
+            pile: pile.map(round),
+            balls: balls.filter(ball => !ball.broken && Number.isFinite(ball.y))
+              .map(({ x, y, r, angle, vx, vy, fallen, holder }) =>
+                ({ x, y, r, angle, vx, vy, fallen: fallen || Boolean(holder) })),
+          });
+        }, 100);
       }
     </script>
   </body>
