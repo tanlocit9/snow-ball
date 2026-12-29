@@ -893,6 +893,7 @@
         let members = new Set();
         let host = null;
         let actionId = 0;
+        let deferMoveUntil = -Infinity;
         let drag = null;
         let ready = false,
           sent = "",
@@ -911,7 +912,10 @@
           const input = { id: me, name: profile.name, color: profile.color, x, y };
           const key = JSON.stringify(input);
           const now = performance.now();
-          if (!action && key === sent && now - sentAt < 3000) return;
+          if (!action && (now < deferMoveUntil || (key === sent && now - sentAt < 3000))) return;
+          // Release and cancel already advertise the latest cursor position.
+          if (action === "down") deferMoveUntil = -Infinity;
+          if (action === "up" || action === "cancel") deferMoveUntil = now + snapshotInterval;
           sent = key;
           sentAt = now;
           if (host === me && (action || x !== sentX || y !== sentY))
@@ -1027,6 +1031,7 @@
           receivedMapSeq = 0;
           lastSnapshotAt = -Infinity;
           activeUntil = -Infinity;
+          deferMoveUntil = -Infinity;
         }
 
         function reconcileDrag(processedAction, now) {
