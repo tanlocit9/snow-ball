@@ -879,6 +879,12 @@
           .channel("tuyet-map-" + room, { config: { presence: { key: me } } });
         const peers = new Map();
         const snapshotInterval = 100;
+        const idleSnapshotInterval = 1000;
+        const activityGrace = 3 * snapshotInterval;
+        let lastSnapshotAt = -Infinity;
+        let lastBallCount = 0;
+        let activeUntil = -Infinity;
+        let sentX = -999, sentY = -999;
         const dragTimeout = 750;
         const transitions = new Map();
         const shattered = new Map();
@@ -908,6 +914,10 @@
           if (!action && key === sent && now - sentAt < 3000) return;
           sent = key;
           sentAt = now;
+          if (host === me && (action || x !== sentX || y !== sentY))
+            activeUntil = now + activityGrace;
+          sentX = x;
+          sentY = y;
           const message = { ...input, t: trail.at(-1)?.t ?? 0, action };
           if (host && host !== me) {
             if (action === "down") {
@@ -996,6 +1006,8 @@
             y: player.y + held.oy,
           }, now);
 
+          if (host === me && (action || x !== player.x || y !== player.y))
+            activeUntil = now + activityGrace;
           track(player, x, y, t);
           if (host === me) applyAction(player, action, ballId);
           if (!from || player.held !== held) return;
@@ -1013,6 +1025,8 @@
           transitions.clear();
           shattered.clear();
           receivedMapSeq = 0;
+          lastSnapshotAt = -Infinity;
+          activeUntil = -Infinity;
         }
 
         function reconcileDrag(processedAction, now) {
@@ -1030,8 +1044,10 @@
         roomGame = {
           sendInput,
           displayBall,
-          sendShatter: ({ id: ballId, x, r }) =>
-            broadcast("shatter", { id: me, ballId, x, r, seq: mapSeq }),
+          sendShatter: ({ id: ballId, x, r }) => {
+            activeUntil = performance.now() + activityGrace;
+            broadcast("shatter", { id: me, ballId, x, r, seq: mapSeq });
+          },
           simulationPlayers: () => ready && host === me
             ? [mouse, ...Array.from(peers.values(), peer => peer.player)]
             : null,
@@ -1042,6 +1058,7 @@
             .map(([id, entries]) => ({ id, joinedAt: entries[0]?.joinedAt }))
             .filter(member => Number.isFinite(member.joinedAt))
             .sort((a, b) => a.joinedAt - b.joinedAt || a.id.localeCompare(b.id));
+          if (ordered.some(({ id }) => !members.has(id))) lastSnapshotAt = -Infinity;
           members = new Set(ordered.map(member => member.id));
           if (!ready || !members.has(me)) return;
           const nextHost = ordered[0].id;
@@ -1089,7 +1106,10 @@
               p.el.firstChild.src = gloveOf((p.color = color));
             p.el.lastChild.textContent = String(m.name || "Khách").slice(0, 12);
             if (m.action === "hide" || m.x === -999) {
-              if (host === me) applyAction(p.player, "cancel");
+              if (host === me && p.player.held) {
+                activeUntil = performance.now() + activityGrace;
+                applyAction(p.player, "cancel");
+              }
               hidePointer(p.player);
             } else {
               if (host === me && Number.isSafeInteger(m.actionId)) {
@@ -1167,6 +1187,15 @@
         setInterval(() => {
           sendInput();
           if (!ready || host !== me || members.size < 2) return;
+          const now = performance.now();
+          // A held ball still needs acknowledgments before the drag prediction expires.
+          const active = balls.length !== lastBallCount || balls.some(ball =>
+            !ball.broken && (ball.holder || ball.fallen || Math.abs(ball.vx) >= 0.5));
+          if (active) activeUntil = now + activityGrace;
+          // Keep a full keyframe on idle rooms for slow scenery updates and recovery.
+          if (now >= activeUntil && now - lastSnapshotAt < idleSnapshotInterval) return;
+          lastSnapshotAt = now;
+          lastBallCount = balls.length;
           const round = value => Math.round(value * 10) / 10;
           broadcast("map", {
             id: me,
