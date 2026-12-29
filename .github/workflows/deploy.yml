@@ -47,7 +47,8 @@ jobs:
 
           mkdirSync('site');
           writeFileSync('site/index.html', pagesHtml);
-          writeFileSync('site/config.js', `window.CONFIG = ${JSON.stringify({ url, key })};\n`);
+          const config = readFileSync('config.js', 'utf8');
+          writeFileSync('site/config.js', `${config}\nwindow.CONFIG = ${JSON.stringify({ url, key })};\n`);
           NODE
       - uses: actions/upload-pages-artifact@v3
         with:
