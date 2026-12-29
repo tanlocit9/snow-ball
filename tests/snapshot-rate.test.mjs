@@ -198,6 +198,45 @@ for (const id of ["H", "C"]) for (const shatter of [false, true]) {
   });
 }
 
+test("a fast client flick between input ticks continues upward after the host confirms", () => {
+  const up = 2860;
+  const actions = [
+    { id: "C", t: 2330, x: 370, y: 285, action: "down" },
+    { id: "C", t: 2815, x: 370, y: 281 },
+    { id: "C", t: 2835, x: 370, y: 263 },
+    { id: "C", t: up, x: 370, y: 235, action: "up" },
+  ];
+  function measure(build) {
+    const { messages, frames } = runRoom(build, 3800, actions, oneBall);
+    const ack = messages.find(({ at, event, payload }) =>
+      at >= up && event === "map" && payload.actions.C === 2);
+    assert.ok(ack);
+    const rendered = frames.C.filter(({ t, y }) => t > up && t <= ack.at + relayDelay + 125 && y !== undefined);
+    const reversals = rendered.slice(1).map((frame, index) =>
+      frame.y - rendered[index].y).filter(delta => delta > 0.25);
+    const launch = messages.find(({ at, event, payload }) =>
+      at === up && event === "glove" && payload.id === "C" && payload.action === "up");
+    const lateFrames = frames.C.filter(({ t, y }) => t >= up + 520 && y !== undefined);
+    return {
+      ackVy: ack.payload.balls[0].vy,
+      releaseFrom: launch?.payload.releaseFrom,
+      releasePackets: messages.filter(({ at, event, payload }) => at >= up && event === "glove" && payload.id === "C").length,
+      fallsAgain: lateFrames.at(-1).y > lateFrames[0].y,
+      worstBackwardPx: Math.round(Math.max(0, ...reversals) * 10) / 10,
+    };
+  }
+  const after = measure(game);
+  if (baseline) {
+    const before = measure(baseline);
+    assert.equal(after.releasePackets, before.releasePackets);
+    console.log("FAST_FLICK", { before, after });
+  }
+  assert.deepEqual(after.releaseFrom, { x: 370, y: 281, t: 2815 });
+  assert.ok(after.ackVy < -300, "host should confirm an upward throw");
+  assert.equal(after.worstBackwardPx, 0);
+  assert.equal(after.fallsAgain, true);
+});
+
 test("a stationary held ball stays at 10 Hz so client prediction keeps its acknowledgment", () => {
   const { messages } = runRoom(game, 6000, [{ id: "C", t: 2330, x: 370, y: 285, action: "down" }], oneBall);
   const heldMaps = messages.filter(({ at, event, payload }) =>
