@@ -199,7 +199,21 @@ test("a stationary held ball stays at 10 Hz so client prediction keeps its ackno
   assert.ok(heldMaps.every(({ at }, index) => index === 0 || at - heldMaps[index - 1].at === 100));
 });
 
-test("two players moving and clicking continuously for 30 seconds use 3000 Broadcast messages", () => {
+test("release coalesces the next pointer update without delaying another grab", () => {
+  const { messages } = runRoom(game, 500, [
+    { id: "C", t: 20, x: 300, y: 100, action: "down" },
+    { id: "C", t: 60, x: 320, y: 100, action: "up" },
+    { id: "C", t: 90, x: 325, y: 100 },
+    { id: "C", t: 110, x: 330, y: 100, action: "down" },
+    { id: "C", t: 140, x: 360, y: 100 },
+  ]);
+  const peer = messages.filter(({ event, payload }) => event === "glove" && payload.id === "C");
+  assert.deepEqual(peer.map(({ at, payload }) => [at, payload.action, payload.x]), [
+    [0, "", -999], [20, "down", 300], [60, "up", 320], [110, "down", 330], [200, "", 360],
+  ]);
+});
+
+test("a two-player 30-second click-and-move burst stays below 100 Broadcast messages per second", () => {
   const actions = [];
   for (let t = 2700; t < 33000; t += 10) {
     for (const id of ["H", "C"]) {
@@ -212,10 +226,12 @@ test("two players moving and clicking continuously for 30 seconds use 3000 Broad
   }
   const measure = (build) => usage(runRoom(build, 33000, actions).messages, 3000, 30000);
   const after = measure(game);
-  assert.deepEqual(after, { map: 300, glove: 1200, shatter: 0, quota: 3000, peakSentAndDeliveredPerSecond: 100 });
+  assert.deepEqual(after, { map: 300, glove: 900, shatter: 0, quota: 2400, peakSentAndDeliveredPerSecond: 80 });
   if (baseline) {
     const before = measure(baseline);
-    assert.deepEqual(after, before);
+    assert.equal(before.map, after.map);
+    assert.equal(before.quota, 3000);
+    assert.equal(before.peakSentAndDeliveredPerSecond, 100);
     console.log("SPAM", { before, after });
   }
 });
