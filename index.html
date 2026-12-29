@@ -191,6 +191,7 @@
       const ROOM_WIDTH = 960;
       const ROOM_HEIGHT = 640;
       let stage, roomGame, bits = [];
+      let roomInputBlocked = false;
       let view = { x: 0, y: 0, scale: 1 };
       const GRAVITY = 1400;
       const PUSH_PADDING = 14;
@@ -649,6 +650,7 @@
           player.trail.shift();
       }
       function pointerAt(e) {
+        if (roomInputBlocked) return;
         const x = (e.clientX - view.x) / view.scale;
         const y = (e.clientY - view.y) / view.scale;
         track(mouse, x, y, e.timeStamp);
@@ -728,15 +730,21 @@
         player.making = null;
         player.trail = [];
       }
+      function cancelLocalPointer() {
+        localAction("cancel");
+        hidePointer(mouse);
+        roomGame?.sendInput("hide");
+      }
       addEventListener("pointermove", pointerAt);
       addEventListener("dragstart", (e) => e.preventDefault());
       addEventListener("pointerdown", (e) => {
-        if (e.target.closest("button, input, .panel")) return;
+        if (roomInputBlocked || e.target.closest("button, input, .panel")) return;
         e.preventDefault();
         pointerAt(e);
         localAction("down");
       });
       addEventListener("pointerup", (e) => {
+        if (roomInputBlocked) return;
         pointerAt(e);
         localAction("up");
         if (e.pointerType !== "mouse") {
@@ -746,9 +754,7 @@
       });
       for (const event of ["pointercancel", "blur"]) {
         addEventListener(event, () => {
-          localAction("cancel");
-          hidePointer(mouse);
-          roomGame?.sendInput("hide");
+          if (!roomInputBlocked) cancelLocalPointer();
         });
       }
       addEventListener("resize", resize);
@@ -795,9 +801,12 @@
         `
   .me { display:flex; gap:6px; justify-content:center; align-items:center; margin-top:8px; }
   .me input[type=color] { width:36px; height:32px; padding:2px; border:1px solid currentColor; border-radius:8px; background:none; }
-  .panel { position:fixed; z-index:6; top:12px; right:12px; max-width:calc(100vw - 24px); padding:10px 12px;
+  .panel { position:fixed; z-index:7; top:12px; right:12px; max-width:calc(100vw - 24px); padding:10px 12px;
     border-radius:12px; background:#e8d3b0; color:#33261a; border:3px solid #6b4a32; font-size:.875rem; }
-  .panel div { margin-top:6px; }`;
+  .panel div { margin-top:6px; }
+  .rotate-hint { position:fixed; inset:0; z-index:6; display:grid; place-items:center;
+    padding:24px; background:var(--bg); font-size:1.125rem; }
+  .rotate-hint[hidden] { display:none; }`;
 
       const me_ = document.createElement("div");
       me_.className = "me";
@@ -856,7 +865,12 @@
         panel.querySelector("b").textContent = "Phòng " + room;
         panel.append(me_, statusEl);
         panel.addEventListener("pointerdown", (e) => e.stopPropagation()); // không vo/cầm cầu khi bấm bảng
-        document.body.append(panel);
+        const rotateHint = document.createElement("div");
+        rotateHint.className = "rotate-hint";
+        rotateHint.setAttribute("role", "status");
+        rotateHint.textContent = "Xoay ngang điện thoại để chơi";
+        rotateHint.hidden = true;
+        document.body.append(panel, rotateHint);
         document.querySelector(".room").remove();
         stage = document.createElement("div");
         stage.className = "room-stage";
@@ -872,6 +886,16 @@
             () => ($("copy").textContent = "Đã chép"),
             () => ($("copy").textContent = "Không chép được"),
           );
+
+        const portraitPhone = matchMedia("(orientation: portrait) and (pointer: coarse) and (max-width: 767px)");
+        function syncOrientation() {
+          const wasBlocked = roomInputBlocked;
+          roomInputBlocked = portraitPhone.matches;
+          rotateHint.hidden = !roomInputBlocked;
+          if (roomInputBlocked && !wasBlocked && mouse.x !== -999) cancelLocalPointer();
+        }
+        portraitPhone.addEventListener("change", syncOrientation);
+        syncOrientation();
 
         const me = Math.random().toString(36).slice(2);
         mouse.id = me;
