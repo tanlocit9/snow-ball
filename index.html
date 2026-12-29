@@ -193,6 +193,7 @@
       let stage, roomGame, bits = [];
       let view = { x: 0, y: 0, scale: 1 };
       const GRAVITY = 1400;
+      const PUSH_PADDING = 14;
       const CEIL = 15; // chạm độ cao này của bầu trời thì cầu vỡ
       const newPlayer = () => ({ x: -999, y: -999, dx: 0, trail: [] });
       const mouse = newPlayer();
@@ -374,7 +375,7 @@
           // chỉ đẩy khi găng đi từ ngoài vào quả cầu (kể cả quả vừa vo)
           for (const player of players) {
             const dx = b.x - player.x;
-            const inside = Math.hypot(dx, b.y - player.y) < b.r + 14;
+            const inside = Math.hypot(dx, b.y - player.y) < b.r + PUSH_PADDING;
             if (
               inside && !b.inside.has(player) && !player.held &&
               !b.fallen && player.dx * dx > 0
@@ -912,7 +913,16 @@
           const input = { id: me, name: profile.name, color: profile.color, x, y };
           const key = JSON.stringify(input);
           const now = performance.now();
-          if (!action && (now < deferMoveUntil || (key === sent && now - sentAt < 3000))) return;
+          if (!action && key === sent && now - sentAt < 3000) return;
+          if (!action && now < deferMoveUntil) {
+            // Preserve samples near a ball that can be struck, allowing for one snapshot of motion.
+            const canPush = x !== sentX && balls.some(ball => {
+              if (ball.broken) return false;
+              const travel = Math.hypot(ball.vx, ball.vy) * snapshotInterval / 1000;
+              return Math.hypot(ball.x - x, ball.y - y) <= ball.r + PUSH_PADDING + travel;
+            });
+            if (!canPush) return;
+          }
           // Release and cancel already advertise the latest cursor position.
           if (action === "down") deferMoveUntil = -Infinity;
           if (action === "up" || action === "cancel") deferMoveUntil = now + snapshotInterval;
