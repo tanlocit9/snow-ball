@@ -703,6 +703,7 @@
           player.held = ball;
           player.making = null;
           ball.holder = player;
+          ball.renderOffset = null;
           ball.ox = ball.x - player.x;
           ball.oy = ball.y - player.y;
           ball.start = { x: player.x, y: player.y };
@@ -946,6 +947,18 @@
         }
 
         function displayBall(ball, now = performance.now()) {
+          if (host === me) {
+            const offset = ball.holder && ball.renderOffset;
+            if (!offset) return ball;
+            const remaining = 1 - (now - offset.time) / snapshotInterval;
+            if (remaining <= 0) return ball;
+            return {
+              ...ball,
+              x: ball.x + offset.x * remaining,
+              y: ball.y + offset.y * remaining,
+            };
+          }
+
           if (drag && now >= drag.until) drag = null;
           if (drag && drag.id === ball.id) {
             const drop = drag.drop;
@@ -969,6 +982,29 @@
             ...ball,
             x: from.x + (ball.x - from.x) * progress,
             y: from.y + (ball.y - from.y) * progress,
+          };
+        }
+
+        function trackRemoteInput(player, { x, y, t, action, ballId }) {
+          if (t === player.trail.at(-1)?.t && !action) return;
+
+          const held = host === me ? player.held : null;
+          const now = performance.now();
+          const from = held && displayBall({
+            ...held,
+            x: player.x + held.ox,
+            y: player.y + held.oy,
+          }, now);
+
+          track(player, x, y, t);
+          if (host === me) applyAction(player, action, ballId);
+          if (!from || player.held !== held) return;
+
+          // Retarget from where the ball is drawn. Physics and snapshots use the raw input.
+          held.renderOffset = {
+            x: from.x - (player.x + held.ox),
+            y: from.y - (player.y + held.oy),
+            time: now,
           };
         }
 
@@ -1060,9 +1096,7 @@
                 if (m.actionId <= (p.actionId ?? 0)) return;
                 p.actionId = m.actionId;
               }
-              if (m.t !== p.player.trail.at(-1)?.t || m.action)
-                track(p.player, m.x, m.y, m.t);
-              if (host === me) applyAction(p.player, m.action, m.ballId);
+              trackRemoteInput(p.player, m);
             }
             positionGlove(p);
           })
