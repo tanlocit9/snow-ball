@@ -26,7 +26,7 @@ function loadGame(path) {
     const SUPABASE_URL = "", SUPABASE_KEY = "", room = "REGRESSION";
     let balls = [], nextBallId = 2, cap = [0], pile = [0], roomGame, effectAt;
     const box = { top: 300, left: 50, right: 850 }, view = { x: 0, y: 0, scale: 1 };
-    const GRAVITY = 1400, CEIL = 15, w = 960, h = 640;
+    const GRAVITY = 1400, PUSH_PADDING = 14, CEIL = 15, w = 960, h = 640;
     const newPlayer = () => ({ x: -999, y: -999, dx: 0, trail: [] });
     const mouse = newPlayer(), statusEl = {}, profile = { name: "", color: "#ffffff" };
     const addEventListener = () => {}, gloveOf = () => "";
@@ -47,7 +47,12 @@ function loadGame(path) {
         if (players) snowWork(dt, players);
         const ball = balls.find(ball => ball.id === 1 && !ball.broken);
         const display = ball && roomGame.displayBall(ball);
-        return { t: clock.now, x: display?.x, y: display?.y, effectAt };
+        return {
+          t: clock.now, x: display?.x, y: display?.y, effectAt,
+          balls: balls.filter(b => !b.broken).map(b => ({
+            id: b.id, vx: b.vx, holder: b.holder?.id ?? b.holderId ?? null,
+          })),
+        };
       },
     };
   `);
@@ -58,7 +63,9 @@ const baseline = baselinePath && loadGame(baselinePath);
 const relayDelay = 40;
 const frameMs = 1000 / 60;
 
-function runRoom(makeGame, duration, actions = [], seedBall = false) {
+const oneBall = [{ id: 1, x: 370 }];
+
+function runRoom(makeGame, duration, actions = [], seed = []) {
   const clock = { now: 0 }, queue = [], messages = [], frames = { H: [], C: [] };
   let presence = { H: [{ joinedAt: 1 }], C: [{ joinedAt: 2 }] };
   function makePlayer(id, other) {
@@ -80,8 +87,8 @@ function runRoom(makeGame, duration, actions = [], seedBall = false) {
     return { ...player, tick, handlers };
   }
   const players = { H: makePlayer("H", "C"), C: makePlayer("C", "H") };
-  if (seedBall) players.H.seed({
-    id: 1, x: 370, y: 285, r: 15, angle: 0, vx: 0, vy: 0, fallen: false, inside: new WeakSet(),
+  for (const ball of seed) players.H.seed({
+    y: 285, r: 15, angle: 0, vx: 0, vy: 0, fallen: false, inside: new WeakSet(), ...ball,
   });
   const scheduled = new Map();
   for (const item of actions) scheduled.set(item.t, [...(scheduled.get(item.t) ?? []), item]);
@@ -150,7 +157,7 @@ function gesture(id, shouldShatter) {
 function measureGesture(build, id, shouldShatter) {
   const steps = gesture(id, shouldShatter);
   const down = steps[0].t, up = steps.at(-1).t;
-  const { messages, frames } = runRoom(build, up + 500, steps, true);
+  const { messages, frames } = runRoom(build, up + 500, steps, oneBall);
   const ack = messages.find(({ at, event, payload }) =>
     at >= down && event === "map" && payload.balls[0]?.holderId === id);
   assert.ok(ack);
@@ -192,14 +199,28 @@ for (const id of ["H", "C"]) for (const shatter of [false, true]) {
 }
 
 test("a stationary held ball stays at 10 Hz so client prediction keeps its acknowledgment", () => {
-  const { messages } = runRoom(game, 6000, [{ id: "C", t: 2330, x: 370, y: 285, action: "down" }], true);
+  const { messages } = runRoom(game, 6000, [{ id: "C", t: 2330, x: 370, y: 285, action: "down" }], oneBall);
   const heldMaps = messages.filter(({ at, event, payload }) =>
     at >= 2800 && event === "map" && payload.balls[0]?.holderId === "C");
   assert.equal(heldMaps.length, 32);
   assert.ok(heldMaps.every(({ at }, index) => index === 0 || at - heldMaps[index - 1].at === 100));
 });
 
-test("two players moving and clicking continuously for 30 seconds use 3000 Broadcast messages", () => {
+test("release coalesces the next pointer update without delaying another grab", () => {
+  const { messages } = runRoom(game, 500, [
+    { id: "C", t: 20, x: 300, y: 100, action: "down" },
+    { id: "C", t: 60, x: 320, y: 100, action: "up" },
+    { id: "C", t: 90, x: 325, y: 100 },
+    { id: "C", t: 110, x: 330, y: 100, action: "down" },
+    { id: "C", t: 140, x: 360, y: 100 },
+  ]);
+  const peer = messages.filter(({ event, payload }) => event === "glove" && payload.id === "C");
+  assert.deepEqual(peer.map(({ at, payload }) => [at, payload.action, payload.x]), [
+    [0, "", -999], [20, "down", 300], [60, "up", 320], [110, "down", 330], [200, "", 360],
+  ]);
+});
+
+test("a two-player 30-second click-and-move burst stays below 100 Broadcast messages per second", () => {
   const actions = [];
   for (let t = 2700; t < 33000; t += 10) {
     for (const id of ["H", "C"]) {
@@ -212,10 +233,66 @@ test("two players moving and clicking continuously for 30 seconds use 3000 Broad
   }
   const measure = (build) => usage(runRoom(build, 33000, actions).messages, 3000, 30000);
   const after = measure(game);
-  assert.deepEqual(after, { map: 300, glove: 1200, shatter: 0, quota: 3000, peakSentAndDeliveredPerSecond: 100 });
+  assert.deepEqual(after, { map: 300, glove: 900, shatter: 0, quota: 2400, peakSentAndDeliveredPerSecond: 80 });
   if (baseline) {
     const before = measure(baseline);
-    assert.deepEqual(after, before);
+    assert.equal(before.map, after.map);
+    assert.equal(before.quota, 3000);
+    assert.equal(before.peakSentAndDeliveredPerSecond, 100);
     console.log("SPAM", { before, after });
+  }
+});
+
+test("a fresh grab can still win a close race during post-release coalescing", () => {
+  const pointer = (id, t, x, y, action) => ({ id, t, x, y, action });
+  const approaches = [
+    pointer("C", 2180, 300, 285, "down"), pointer("C", 2290, 300, 285, "up"),
+    pointer("C", 2310, 325, 210), pointer("C", 2330, 350, 220),
+    pointer("H", 2280, 460, 210), pointer("H", 2310, 420, 212), pointer("H", 2330, 390, 225),
+  ];
+  for (const [hostDown, winner] of [[2340, "H"], [2370, "H"], [2400, "C"]]) {
+    const actions = [...approaches, pointer("H", hostDown, 370, 285, "down"), pointer("C", 2340, 370, 285, "down")];
+    const measure = (build) => {
+      const { frames, messages } = runRoom(build, 3000, actions, [{ id: 1, x: 370 }, { id: 2, x: 300 }]);
+      const grab = messages.find(({ at, event, payload }) =>
+        at >= 2330 && event === "glove" && payload.id === "C" && payload.action === "down");
+      assert.equal(grab?.at, 2340);
+      assert.equal(grab?.payload.ballId, 1);
+      const outcome = {};
+      for (const id of ["H", "C"]) {
+        const owner = (frame) => frame.balls.find(ball => ball.id === 1)?.holder;
+        const first = frames[id].find(frame => owner(frame));
+        assert.ok(first);
+        assert.equal(owner(first), winner);
+        assert.equal(owner(frames[id].at(-1)), winner);
+        outcome[id] = first.t;
+      }
+      return outcome;
+    };
+    const after = measure(game);
+    if (baseline) assert.deepEqual(after, measure(baseline));
+  }
+});
+
+test("a client swiping immediately after release still pushes the next ball", () => {
+  const measure = (build, releaseTime) => {
+    const input = (t, x, action) => ({ id: "C", t, x, y: 285, action });
+    const actions = [
+      input(2100, 340, "down"), input(2200, 350), input(2300, 360), input(releaseTime, 370, "up"),
+      input(releaseTime + 20, 388), input(releaseTime + 40, 420),
+      input(releaseTime + 60, 450), input(releaseTime + 85, 480),
+    ];
+    const { frames, messages } = runRoom(build, 2900, actions, [{ id: 1, x: 340 }, { id: 2, x: 430 }]);
+    assert.ok(frames.H.some(frame => frame.t < releaseTime && frame.balls.find(ball => ball.id === 1)?.holder === "C"));
+    assert.equal(messages.find(({ event, payload }) =>
+      event === "glove" && payload.id === "C" && payload.action === "up")?.at, releaseTime);
+    const pushed = frames.H.find(frame => frame.t >= releaseTime && frame.balls.some(ball => ball.id === 2 && ball.vx > 0));
+    return pushed ? { at: pushed.t, vx: pushed.balls.find(ball => ball.id === 2).vx } : null;
+  };
+  for (let phase = -50; phase < 50; phase += 5) {
+    const t = 2460 + phase;
+    const after = measure(game, t);
+    if (phase >= -15 && phase <= 0) assert.ok(after, `Missed a swipe after release at ${t}`);
+    if (baseline) assert.deepEqual(after, measure(baseline, t), `Different push after release at ${t}`);
   }
 });
