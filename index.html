@@ -825,9 +825,18 @@
         `
   .me { display:flex; gap:6px; justify-content:center; align-items:center; margin-top:8px; }
   .me input[type=color] { width:36px; height:32px; padding:2px; border:1px solid currentColor; border-radius:8px; background:none; }
-  .panel { position:fixed; z-index:7; top:12px; right:12px; max-width:calc(100vw - 24px); padding:10px 12px;
+  .panel { position:fixed; z-index:7; top:12px; right:12px; max-width:calc(100vw - 24px);
     border-radius:12px; background:#e8d3b0; color:#33261a; border:3px solid #6b4a32; font-size:.875rem; }
-  .panel div { margin-top:6px; }
+  .panel-toggle { display:flex; align-items:center; justify-content:center; gap:8px;
+    width:100%; min-height:36px; padding:4px 12px; border:0; font-weight:600; }
+  .panel-toggle::after { content:""; width:5px; height:5px; border:solid currentColor;
+    border-width:0 1px 1px 0; transform:rotate(45deg); }
+  .panel-toggle[aria-expanded="true"]::after { transform:rotate(225deg); }
+  .panel-details { padding:0 12px 10px; }
+  .panel-actions { display:flex; flex-wrap:wrap; justify-content:center; gap:6px; }
+  @media (pointer: coarse) {
+    .panel-toggle { min-height:44px; }
+  }
   .rotate-hint { position:fixed; inset:0; z-index:6; display:grid; place-items:center;
     padding:24px; background:var(--bg); font-size:1.125rem; }
   .rotate-hint[hidden] { display:none; }`;
@@ -884,10 +893,25 @@
         // đã vào phòng: chuyển phần phòng ra góc trên bên phải
         const panel = document.createElement("div");
         panel.className = "panel";
-        panel.innerHTML =
-          '<b></b><div><button id="copy">Chép link mời</button> <button id="leave">Rời phòng</button></div>';
-        panel.querySelector("b").textContent = "Phòng " + room;
-        panel.append(me_, statusEl);
+        panel.innerHTML = `
+          <button type="button" class="panel-toggle" aria-controls="room-details"></button>
+          <div id="room-details" class="panel-details">
+            <div class="panel-actions">
+              <button id="copy">Chép link mời</button>
+              <button id="leave">Rời phòng</button>
+            </div>
+          </div>`;
+        const panelToggle = panel.querySelector(".panel-toggle");
+        const panelDetails = panel.querySelector(".panel-details");
+        panelToggle.textContent = "Phòng " + room;
+        panelDetails.append(me_, statusEl);
+        function showRoomControls(visible) {
+          panelDetails.hidden = !visible;
+          panelToggle.setAttribute("aria-expanded", String(visible));
+        }
+        const compactRoomPanel = matchMedia("(pointer: coarse) and (max-width: 767px), (pointer: coarse) and (max-height: 540px)");
+        showRoomControls(!compactRoomPanel.matches);
+        panelToggle.onclick = () => showRoomControls(panelDetails.hidden);
         panel.addEventListener("pointerdown", (e) => e.stopPropagation()); // không vo/cầm cầu khi bấm bảng
         const rotateHint = document.createElement("div");
         rotateHint.className = "rotate-hint";
