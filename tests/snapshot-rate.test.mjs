@@ -58,7 +58,9 @@ const baseline = baselinePath && loadGame(baselinePath);
 const relayDelay = 40;
 const frameMs = 1000 / 60;
 
-function runRoom(makeGame, duration, actions = [], seedBall = false) {
+const oneBall = [{ id: 1, x: 370 }];
+
+function runRoom(makeGame, duration, actions = [], seed = []) {
   const clock = { now: 0 }, queue = [], messages = [], frames = { H: [], C: [] };
   let presence = { H: [{ joinedAt: 1 }], C: [{ joinedAt: 2 }] };
   function makePlayer(id, other) {
@@ -80,8 +82,8 @@ function runRoom(makeGame, duration, actions = [], seedBall = false) {
     return { ...player, tick, handlers };
   }
   const players = { H: makePlayer("H", "C"), C: makePlayer("C", "H") };
-  if (seedBall) players.H.seed({
-    id: 1, x: 370, y: 285, r: 15, angle: 0, vx: 0, vy: 0, fallen: false, inside: new WeakSet(),
+  for (const ball of seed) players.H.seed({
+    y: 285, r: 15, angle: 0, vx: 0, vy: 0, fallen: false, inside: new WeakSet(), ...ball,
   });
   const scheduled = new Map();
   for (const item of actions) scheduled.set(item.t, [...(scheduled.get(item.t) ?? []), item]);
@@ -150,7 +152,7 @@ function gesture(id, shouldShatter) {
 function measureGesture(build, id, shouldShatter) {
   const steps = gesture(id, shouldShatter);
   const down = steps[0].t, up = steps.at(-1).t;
-  const { messages, frames } = runRoom(build, up + 500, steps, true);
+  const { messages, frames } = runRoom(build, up + 500, steps, oneBall);
   const ack = messages.find(({ at, event, payload }) =>
     at >= down && event === "map" && payload.balls[0]?.holderId === id);
   assert.ok(ack);
@@ -191,8 +193,47 @@ for (const id of ["H", "C"]) for (const shatter of [false, true]) {
   });
 }
 
+test("a fast client flick between input ticks continues upward after the host confirms", () => {
+  const up = 2860;
+  const actions = [
+    { id: "C", t: 2330, x: 370, y: 285, action: "down" },
+    { id: "C", t: 2815, x: 370, y: 281 },
+    { id: "C", t: 2835, x: 370, y: 263 },
+    { id: "C", t: up, x: 370, y: 235, action: "up" },
+  ];
+  function measure(build) {
+    const { messages, frames } = runRoom(build, 3800, actions, oneBall);
+    const ack = messages.find(({ at, event, payload }) =>
+      at >= up && event === "map" && payload.actions.C === 2);
+    assert.ok(ack);
+    const rendered = frames.C.filter(({ t, y }) => t > up && t <= ack.at + relayDelay + 125 && y !== undefined);
+    const reversals = rendered.slice(1).map((frame, index) =>
+      frame.y - rendered[index].y).filter(delta => delta > 0.25);
+    const launch = messages.find(({ at, event, payload }) =>
+      at === up && event === "glove" && payload.id === "C" && payload.action === "up");
+    const lateFrames = frames.C.filter(({ t, y }) => t >= up + 520 && y !== undefined);
+    return {
+      ackVy: ack.payload.balls[0].vy,
+      releaseFrom: launch?.payload.releaseFrom,
+      releasePackets: messages.filter(({ at, event, payload }) => at >= up && event === "glove" && payload.id === "C").length,
+      fallsAgain: lateFrames.at(-1).y > lateFrames[0].y,
+      worstBackwardPx: Math.round(Math.max(0, ...reversals) * 10) / 10,
+    };
+  }
+  const after = measure(game);
+  if (baseline) {
+    const before = measure(baseline);
+    assert.equal(after.releasePackets, before.releasePackets);
+    console.log("FAST_FLICK", { before, after });
+  }
+  assert.deepEqual(after.releaseFrom, { x: 370, y: 281, t: 2815 });
+  assert.ok(after.ackVy < -300, "host should confirm an upward throw");
+  assert.equal(after.worstBackwardPx, 0);
+  assert.equal(after.fallsAgain, true);
+});
+
 test("a stationary held ball stays at 10 Hz so client prediction keeps its acknowledgment", () => {
-  const { messages } = runRoom(game, 6000, [{ id: "C", t: 2330, x: 370, y: 285, action: "down" }], true);
+  const { messages } = runRoom(game, 6000, [{ id: "C", t: 2330, x: 370, y: 285, action: "down" }], oneBall);
   const heldMaps = messages.filter(({ at, event, payload }) =>
     at >= 2800 && event === "map" && payload.balls[0]?.holderId === "C");
   assert.equal(heldMaps.length, 32);
