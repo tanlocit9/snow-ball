@@ -1,2 +1,8 @@
 // Icon khi cầu vỡ theo nickname, không phân biệt chữ hoa hay chữ thường.
-window.SPECIAL = { THV: "💙", EMVIT: "🤤" };
+const helloKittyIcon = { image: "icons/hello-kitty.webp" };
+window.SPECIAL = {
+  THV: "💙",
+  EMVIT: "🤤",
+  HELLOKITTY: helloKittyIcon,
+  "HELLO KITTY": helloKittyIcon,
+};

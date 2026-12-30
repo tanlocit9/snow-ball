@@ -236,14 +236,20 @@
         }
 
         if (!iconImages.has(icon)) {
-          const image = document.createElement("canvas");
-          image.width = image.height = 128;
-          const imageCtx = image.getContext("2d");
-          imageCtx.font = "96px sans-serif";
-          imageCtx.textAlign = "center";
-          imageCtx.textBaseline = "middle";
-          imageCtx.fillText(icon, 64, 64);
-          iconImages.set(icon, image);
+          if (typeof icon === "string") {
+            const image = document.createElement("canvas");
+            image.width = image.height = 128;
+            const imageCtx = image.getContext("2d");
+            imageCtx.font = "96px sans-serif";
+            imageCtx.textAlign = "center";
+            imageCtx.textBaseline = "middle";
+            imageCtx.fillText(icon, 64, 64);
+            iconImages.set(icon, image);
+          } else {
+            const image = new Image();
+            image.src = icon.image;
+            iconImages.set(icon, image);
+          }
         }
         specialIconImage = iconImages.get(icon);
       }
@@ -500,7 +506,7 @@
         ctx.translate(p.x, p.y);
         ctx.rotate(p.angle);
         ctx.globalAlpha = Math.min(1, p.life);
-        if (specialIconImage) {
+        if ((specialIconImage?.naturalWidth ?? specialIconImage?.width) > 0) {
           const size = p.r * 2.2 * (128 / 96);
           ctx.drawImage(specialIconImage, -size / 2, -size / 2, size, size);
           ctx.restore();
