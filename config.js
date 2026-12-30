@@ -2,5 +2,5 @@
 window.SPECIAL = {
   THV: "💙",
   EMVIT: "🤤",
-  ThanhVit: { image: "icons/hello-kitty.webp" },
+  ThanhVit: { image: "icons/hello-kitty.webp", tintRed: true },
 };
