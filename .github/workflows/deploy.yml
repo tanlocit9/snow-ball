@@ -18,7 +18,7 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
         run: |
           node <<'NODE'
-          const { mkdirSync, readFileSync, writeFileSync } = require('node:fs');
+          const { cpSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
 
           function isBrowserKey(key) {
             if (/^sb_publishable_[\w-]+$/.test(key)) return true;
@@ -46,6 +46,7 @@ jobs:
           const pagesHtml = html.replace(/^[ \t]*<script src="config\.local\.js"><\/script>\r?\n/m, '');
 
           mkdirSync('site');
+          cpSync('icons', 'site/icons', { recursive: true });
           writeFileSync('site/index.html', pagesHtml);
           const config = readFileSync('config.js', 'utf8');
           writeFileSync('site/config.js', `${config}\nwindow.CONFIG = ${JSON.stringify({ url, key })};\n`);

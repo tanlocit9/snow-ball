@@ -225,27 +225,65 @@
       const rand = (a, b) => a + Math.random() * (b - a);
       const iconImages = new Map();
       let specialIconImage = null;
-      function updateSpecialIcon(name) {
+      let specialIconTint = null;
+      let tintedIcon = null;
+      function updateSpecialIcon(name, color) {
         const normalized = name.trim().toUpperCase();
         const icon = Object.entries(window.SPECIAL || {}).find(
           ([key]) => key.toUpperCase() === normalized,
         )?.[1];
+        specialIconTint = icon?.tintRed ? color : null;
         if (!icon) {
           specialIconImage = null;
           return;
         }
 
         if (!iconImages.has(icon)) {
-          const image = document.createElement("canvas");
-          image.width = image.height = 128;
-          const imageCtx = image.getContext("2d");
-          imageCtx.font = "96px sans-serif";
-          imageCtx.textAlign = "center";
-          imageCtx.textBaseline = "middle";
-          imageCtx.fillText(icon, 64, 64);
-          iconImages.set(icon, image);
+          if (typeof icon === "string") {
+            const image = document.createElement("canvas");
+            image.width = image.height = 128;
+            const imageCtx = image.getContext("2d");
+            imageCtx.font = "96px sans-serif";
+            imageCtx.textAlign = "center";
+            imageCtx.textBaseline = "middle";
+            imageCtx.fillText(icon, 64, 64);
+            iconImages.set(icon, image);
+          } else {
+            const image = new Image();
+            image.src = icon.image;
+            iconImages.set(icon, image);
+          }
         }
         specialIconImage = iconImages.get(icon);
+      }
+
+      function tintedSpecialIcon(image, color) {
+        if (tintedIcon?.image === image && tintedIcon.color === color) return tintedIcon.canvas;
+
+        const canvas = document.createElement("canvas");
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+        const context = canvas.getContext("2d", { willReadFrequently: true });
+        context.drawImage(image, 0, 0);
+        const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+        const data = pixels.data;
+        const rgb = Number.parseInt(color.slice(1), 16);
+        const target = [rgb >> 16, (rgb >> 8) & 255, rgb & 255];
+
+        // Use the red bow as a mask and preserve its original shading and the other features.
+        for (let i = 0; i < data.length; i += 4) {
+          if (data[i + 3] === 0) continue;
+          const red = data[i];
+          const excessRed = red - 1.45 * Math.max(data[i + 1], data[i + 2]);
+          if (red < 55 || excessRed <= 0) continue;
+          const mix = Math.min(1, excessRed / 68);
+          for (let channel = 0; channel < 3; channel++) {
+            data[i + channel] += (target[channel] * red / 255 - data[i + channel]) * mix;
+          }
+        }
+        context.putImageData(pixels, 0, 0);
+        tintedIcon = { image, color, canvas };
+        return canvas;
       }
 
       function newFlake(anywhere) {
@@ -500,9 +538,10 @@
         ctx.translate(p.x, p.y);
         ctx.rotate(p.angle);
         ctx.globalAlpha = Math.min(1, p.life);
-        if (specialIconImage) {
+        if ((specialIconImage?.naturalWidth ?? specialIconImage?.width) > 0) {
           const size = p.r * 2.2 * (128 / 96);
-          ctx.drawImage(specialIconImage, -size / 2, -size / 2, size, size);
+          const icon = specialIconTint ? tintedSpecialIcon(specialIconImage, specialIconTint) : specialIconImage;
+          ctx.drawImage(icon, -size / 2, -size / 2, size, size);
           ctx.restore();
           return;
         }
@@ -850,7 +889,7 @@
       const colorInput = $("color");
       nickInput.value = profile.name;
       colorInput.value = profile.color;
-      updateSpecialIcon(nickInput.value);
+      updateSpecialIcon(nickInput.value, profile.color);
       const saveProfile = () => {
         try {
           localStorage.setItem("gang-tay", JSON.stringify(profile));
@@ -858,11 +897,12 @@
       };
       nickInput.oninput = () => {
         profile.name = nickInput.value.trim();
-        updateSpecialIcon(profile.name);
+        updateSpecialIcon(profile.name, profile.color);
         saveProfile();
       };
       colorInput.oninput = () => {
         profile.color = colorInput.value;
+        updateSpecialIcon(profile.name, profile.color);
         paint();
         saveProfile();
       };
